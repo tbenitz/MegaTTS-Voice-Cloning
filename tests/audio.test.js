@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {stats,wav} from '../src/audio.js';
+test('real sample statistics',()=>{const a=stats(new Float32Array([0,1,-1,0]));assert.equal(a.peak,1);assert.equal(a.clippingPercent,50);assert.equal(a.quietSamplePercent,50);assert.equal(a.rms,Math.sqrt(.5));});
+test('PCM WAV header',async()=>{const b=await wav(new Float32Array([0,1,-1])).arrayBuffer();const d=new DataView(b);assert.equal(b.byteLength,50);assert.equal(d.getUint32(24,true),24000);assert.equal(d.getUint32(40,true),6);assert.equal(d.getInt16(46,true),32767);assert.equal(d.getInt16(48,true),-32768);});

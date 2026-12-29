@@ -1,7 +1,14 @@
 # MegaTTS3 Local Voice Studio
 
-Research-stage browser port. **Voice cloning and TTS are not yet available in the browser.** No remote inference or speechSynthesis fallback will be used.
+**Research-stage port, not a functioning voice cloning or TTS application yet.** No remote inference or browser speech synthesis. The first milestone is to export and validate the actual WavVAE graphs, then run those graphs in the browser. Reference audio must be authorized.
 
-The source model is the third-party MegaTTS3 VoiceCloning release (4.39 GB), which includes a WavVAE encoder not present in the official release. Its source and checkpoint provenance must be recorded and validated before release. Use only reference recordings you are authorized to use.
+- [Architecture and blockers](docs/architecture.md)
+- [Conversion procedure](tools/README.md)
+- Browser lab: run npm install and npm run dev for development; GitHub Pages build uses npm run build.
+- Model checkpoint inventory: models/source-manifest.json.
+- A local WAV preparation and real WebGPU compute diagnostic are provided; the ONNX graph tester accepts locally imported model files. These are experimental component tests, not voice cloning.
+- No model downloads are initiated automatically. No voices, text, recordings or diagnostics are sent to remote inference services.
 
-See the architecture and conversion documentation as the port develops.
+## Acceptance gate
+
+Do not enable speech generation until all model components, reference alignment, G2P, duration state, diffusion scheduler and decoder work together with measured browser output parity, actual WebGPU execution, memory checks and an offline reload test. No quantization variant is currently verified. See docs/architecture.md.

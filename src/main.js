@@ -1,0 +1,16 @@
+import './style.css';
+import {assess} from './device.js';
+import {decode,wav} from './audio.js';
+import {saveReference,listReferences,deleteReference} from './storage.js';
+import {testEncoder} from './graph.js';
+const $=id=>document.getElementById(id);let prepared=null,original=null,blobUrl=null,busy=false;
+function status(s){$('status').textContent=s;}
+function show(id,data){$(id).textContent=JSON.stringify(data,null,2);}
+function waveform(samples){const c=$('wave'),g=c.getContext('2d');g.clearRect(0,0,c.width,c.height);g.fillStyle='#66dccb';for(let i=0;i<c.width;i++){let peak=0;const start=Math.floor(i*samples.length/c.width),end=Math.floor((i+1)*samples.length/c.width);for(let k=start;k<end;k++)peak=Math.max(peak,Math.abs(samples[k]));const h=peak*c.height;g.fillRect(i,(c.height-h)/2,1,Math.max(1,h));}}
+function setAudio(p,file){prepared=p;original=file;const b=wav(p.samples);if(blobUrl)URL.revokeObjectURL(blobUrl);blobUrl=URL.createObjectURL(b);$('player').src=blobUrl;$('export').href=blobUrl;$('export').hidden=false;$('save').disabled=false;$('run').disabled=false;waveform(p.samples);show('analysis',{duration:p.sourceDuration,sourceChannels:p.sourceChannels,preparedRate:p.rate,...p.analysis});}
+async function library(){const root=$('library');root.replaceChildren();for(const r of await listReferences()){const row=document.createElement('div');const b=document.createElement('button');b.textContent='Delete';b.onclick=async()=>{await deleteReference(r.id);await library();};const load=document.createElement('button');load.textContent='Load '+r.name;load.onclick=async()=>{if(!$('consent').checked)return status('Confirm permission first');setAudio(await decode(r.original),r.original);};row.append(load,b);root.append(row);}}
+$('check').onclick=async()=>{try{show('device',await assess());}catch(e){status(String(e));}};
+$('prep').onclick=async()=>{try{if(!$('consent').checked)throw Error('Confirm permission to use the recording');const f=$('audio').files[0];if(!f)throw Error('Choose audio first');setAudio(await decode(f),f);status('Reference decoded locally. No neural encoding performed.');}catch(e){status(String(e));}};
+$('save').onclick=async()=>{try{if(!prepared||!$('consent').checked)throw Error('Prepare an authorized recording first');await saveReference({id:crypto.randomUUID(),name:original.name,original,processed:wav(prepared.samples),created:Date.now()});await library();status('Reference saved locally (no voice latents).');}catch(e){status(String(e));}};
+$('run').onclick=async()=>{if(busy)return;busy=true;$('run').disabled=true;try{if(!$('consent').checked||!prepared)throw Error('Prepare an authorized reference');const f=$('model').files[0];if(!f)throw Error('Import the experimental encoder graph');const n=Math.min(prepared.samples.length,48000);const length=Math.max(960,Math.ceil(n/960)*960);const input=new Float32Array(length);input.set(prepared.samples.subarray(0,n));status('Running actual imported ONNX component on requested WebGPU provider');show('graph',await testEncoder(f,input));status('Component test completed. Not a voice clone.');}catch(e){show('graph',{error:String(e)});status('Component test failed');}finally{busy=false;$('run').disabled=!prepared;}};
+library().catch(e=>status(String(e)));
