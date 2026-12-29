@@ -24,6 +24,12 @@ WGSL computes normalized cross-products of the standardized features and residua
 
 At inference the standardization is folded into the weights. The first flow step supplies the hidden state. After the last step the adapter shifts each band by at most 0.14 in normalized units, scaled by the strength control and attenuated near silence. It adds no model pass. A result measured during Compact one-step training can sound different on Studio or with more steps. Profiles and adapters remain local and the optional backup includes the weights.
 
+### Starting strength
+
+A separate post-training check compares 0%, 25%, 50%, 75% and 100% strength. It uses the built-in Flite sample with the same noise sequence at each setting, on Compact at one step. The speaker encoder measures cosine similarity between the converted samples and the target vector. The highest scoring setting becomes the initial value. Ties go to the lower setting. A result of zero keeps the profile in use until you move the slider. The adapter stays available in the saved voice.
+
+This is a single-phrase heuristic. It may favor a different setting than a human listener, especially on a different source voice or model precision. During development, full strength reduced spectral error but often scored lower than the plain profile on independent speech. Uncalibrated adapters start at 50%. Changing the slider stores a separate preference with the personal voice. The training check uses a separate speaker worker after the training worker exits. If the reference model was unavailable for reuse or the optional comparison fails, the validated projection is still saved.
+
 ## Quick profiles
 
 

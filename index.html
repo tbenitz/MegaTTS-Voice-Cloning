@@ -3,7 +3,7 @@
 <body>
 <div class="shell"><aside><div class="brand"><div class="mark">R</div><span>RESONANCE<small>LIVE STUDIO</small></span></div><nav id="nav">
 <button data-page="live" class="selected">◉ &nbsp; Live converter</button><button data-page="voices">▧ &nbsp; Voice library</button><button data-page="help">? &nbsp; How it works</button>
-</nav><footer><span class="dot"></span> Local processing only<br><small>Version 0.9.0</small></footer></aside>
+</nav><footer><span class="dot"></span> Local processing only<br><small>Version 0.9.1</small></footer></aside>
 <main><header><div><p class="eyebrow">PRIVATE NEURAL AUDIO</p><h1 id="heading">Live converter</h1></div><div class="top"><button id="resetProcessing">Reset processing</button><button id="theme">Theme</button><span class="pill" id="gpu">On device</span></div></header>
 <div class="auth"><label><input type="checkbox" id="consent"> I own or have permission to use the voices and recordings in this session.</label></div>
 <section id="live" class="page active">
@@ -72,8 +72,8 @@
       <option value="4">Ultra · 4 steps</option><option value="6">6 steps · demanding</option><option value="8">8 steps · slowest</option>
      </select>
     </label>
-    <label id="adaptControl" hidden>Training strength · <output id="strengthValue" for="adaptStrength">100%</output>
-     <input id="adaptStrength" type="range" min="0" max="100" value="100" step="5" aria-describedby="mixCaption">
+    <label id="adaptControl" hidden>Training strength · <output id="strengthValue" for="adaptStrength">50%</output>
+     <input id="adaptStrength" type="range" min="0" max="100" value="50" step="5" aria-describedby="mixCaption">
      <small id="mixCaption">Profile only → trained</small>
     </label>
     <label id="bufferLabel">Playback buffer
@@ -128,7 +128,7 @@
   <label>Training updates<select id="fitUpdates"><option value="16">16 · quick test</option><option value="32" selected>32 · standard</option><option value="64">64 · extended</option><option value="96">96 · longest</option></select></label>
  </div>
  <label class="inline"><input id="includeSaved" type="checkbox"> Also use all recordings in this device’s dataset</label>
- <p class="hint">Minimum 30 usable seconds. Each run learns fresh weights and saves the best result on held-out speech as a new voice. Existing voices stay intact. Keep this tab open.</p>
+ <p class="hint">Minimum 30 usable seconds. Each run fits fresh weights, checks held-out speech and compares five strengths on a test phrase. Existing voices stay intact. Keep this tab open.</p>
  <div class="buttons"><button id="fitVoice" class="primary">Train with WebGPU</button><button id="stopFit" hidden>Cancel training</button><progress max="1" value="0" id="fitProgress" aria-label="Training progress"></progress></div>
  <div id="fitStatus" role="status">Audio stays on this device. First use downloads a 387 MB speaker model and the 74 MB Compact engine.</div>
     <details id="manualModel"><summary>Having trouble downloading the speaker model?</summary>
@@ -201,7 +201,7 @@
 <p>Studio uses full-precision weights. Try 3 or 4 steps first. The 6 and 8 step options take more time and may sound different, especially on consonants. Try them on files if your live audio starts to lag. Extra steps do not guarantee a better result.</p>
 <h3>What does training do?</h3>
 <p>Quick profile combines a few passages with a <a href="https://huggingface.co/kiarina/MeanVC2-ONNX/tree/2db97430c6e315a819daa30e255e14615205a3d1/speaker">WavLM speaker encoder</a>. Train with WebGPU also fits 41,040 new weights to your recordings. It learns adjustments to the 80 frequency bands that Fast live uses to make speech. It keeps the shared generator frozen. The adjusted voice works with Compact and Studio and needs no training model at the microphone.</p>
-<p>The app skips very quiet and heavily clipped passages. About one passage in six is reserved to check the result. The app saves only an improvement in spectral error. Your ears are the best test of resemblance. Move Training strength to the left for the original profile or to the right for the full adjustment.</p>
+<p>The app skips very quiet and heavily clipped passages. About one passage in six is reserved to check the result. The app saves only an improvement in spectral error. It then compares five training strengths on the same test phrase using the speaker encoder. If 0% wins, the original profile is the starting point and your new weights are ready to try. Your custom voices remember your slider choice. Your ears are the best test of resemblance. Move Training strength to the left for the original profile or to the right for the full adjustment.</p>
 <p>More training updates give the optimizer more attempts. A longer recording with varied vowels, consonants, pauses and speaking speeds can help more than extra updates. Selecting a starting speaker combines its profile with your new recordings. Each run starts fresh and saves separately.</p>
 <h3>Fast live and RVC</h3>
 <p>Fast live uses one 16 kHz MeanVC2 engine with speaker profiles. Ten VCTK voices also have independent pretrained RVC models for 40 kHz output. Choose one in Voice library or import a compatible pitch-enabled RVC v2 file. Only use authorized recordings and models. Label synthetic audio clearly. Historical and TV presets are synthetic approximations with no endorsement.</p>

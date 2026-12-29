@@ -3,7 +3,7 @@
 import {speakerAsset as asset} from './stream-assets.js';
 import {downloadAsset} from './model-assets.js';
 import {get,put} from './store.js';
-import {combine} from './profiles.js';
+import {combine,closestStrength} from './profiles.js';
 import {hash} from './dsp.js';
 
 const update=status=>postMessage({status});
@@ -29,7 +29,7 @@ async function load(file){
   catch{return {blob:file,cached:false};}
 }
 
-self.onmessage=async({data:{parts,file,anchor}})=>{
+self.onmessage=async({data:{parts,file,anchor,compare}})=>{
   try{
     const {blob,cached}=await load(file);
     update('Opening speaker model on this device…');
@@ -44,6 +44,10 @@ self.onmessage=async({data:{parts,file,anchor}})=>{
       const {embedding}=await session.run({wav});
       vectors.push(Array.from(embedding.data));
       embedding.dispose();wav.dispose();
+    }
+    if(compare){
+      postMessage({calibration:closestStrength(vectors,anchor)});
+      return;
     }
     const {embedding,accepted}=combine(vectors,anchor);
     const seconds=accepted.reduce((s,i)=>s+parts[i].length/16000,0);

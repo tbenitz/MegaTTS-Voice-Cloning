@@ -104,7 +104,8 @@ function renderProfiles(){
   group.append(new Option(v.name+(v.adapter?' · WebGPU trained':''),id));
   $('trainBase').append(new Option(v.name,id));
   $('refine').append(new Option(v.name,id));
-  const detail=v.adapter?'WebGPU trained · '+(v.metrics?fitSummary(v.metrics):'Fast live'):('Quick profile · '+(v.analysis??'Fast live'));
+  const setting=v.calibration!=null?' · test phrase selected '+v.calibration+'%':'';
+  const detail=v.adapter?'WebGPU trained · '+(v.metrics?fitSummary(v.metrics):'Fast live')+setting:('Quick profile · '+(v.analysis??'Fast live'));
   item(list,v.name,detail+' · '+date(v.created),[
    ['Use voice',()=>useProfile(id)],
    [v.adapter?'Train new copy':'Train',()=>showTraining(id)],
@@ -197,18 +198,40 @@ on('fitVoice',async()=>{
   const {chunks,seconds}=await trainingFiles(files,signal,show);
   if(worker)endWorker();
   $('activeVoice').textContent='Training a Fast live voice…';
-  const {embedding}=await extract(references(chunks),$('speakerFile').files[0],signal,show,base?.embedding);
+  const manual=$('speakerFile').files[0];
+  const {embedding,cached}=await extract(references(chunks),manual,signal,show,base?.embedding);
   show('Preparing the Compact model…',.10);
   const graphs=await loadStreamPack(assetLoader(signal,show));
-  const {adapter,metrics}=await fitVoice({graphs,embedding,chunks,updates},signal,show);
+  let probe,calibration;
+  if(cached||manual){
+   try{
+    const {sample}=await import('./sample.js');
+    const audio=await new OfflineAudioContext(1,1,16000).decodeAudioData(await sample.arrayBuffer());
+    probe=audio.getChannelData(0).slice();
+   }catch(e){log('Strength check unavailable. '+e.message);}
+  }
+  const {adapter,metrics,clips,warning}=await fitVoice({graphs,embedding,chunks,updates,probe},signal,show);
+  if(warning)log('Strength check failed. '+warning);
+  if(clips){
+   try{
+    const scores=await extract(clips,cached?null:manual,signal,
+     message=>show('Checking speaker match · '+message,.93),embedding,true);
+    calibration=scores.calibration;
+   }catch(e){
+    signal.throwIfAborted();
+    log('Strength check failed. '+e.message);
+   }
+  }
   signal.throwIfAborted();
   $('stopFit').hidden=true;
   metrics.seconds=seconds;
-  saved=await saveProfile(readProfile({...profile(name,embedding),adapter,metrics}));
+  saved=await saveProfile(readProfile({...profile(name,embedding),adapter,metrics,calibration}));
   show('Saved · '+fitSummary(metrics),1);
   $('trainFiles').value=$('trainName').value=$('speakerFile').value=$('trainBase').value='';
   $('includeSaved').checked=false;
-  msg('Voice saved. '+fitSummary(metrics));
+  msg('Voice saved. '+(calibration==null?'Set strength by ear.':calibration===0?
+   'The original profile scored closest on the test phrase. Raise Training strength to try your new weights.':
+   'The closest match on the test phrase was '+calibration+'% strength.'));
  }catch(e){
   if(!loaded)$('activeVoice').textContent='No voice loaded';
   show(signal.aborted?'Training canceled. Saved voices are unchanged.':e.message,0);
@@ -315,7 +338,18 @@ for(const group of [...featured,'']){
  };
  $('collections').append(button);
 }
-$('adaptStrength').oninput=()=>{$('strengthValue').value=val('adaptStrength')+'%';};
+$('adaptStrength').oninput=()=>{
+ const value=num('adaptStrength');
+ $('strengthValue').value=value===0?'0% · profile only':value+'%';
+};
+$('adaptStrength').onchange=async()=>{
+ const v=profiles.get(val('starterVoice'));
+ if(!v?.adapter)return;
+ const updated={...v,strength:num('adaptStrength')};
+ profiles.set(v.id,updated);
+ try{await put('settings',updated);}
+ catch{msg('Strength changed for this session only. Check device storage.');}
+};
 async function chooseMatch(){
  const id=val('voiceMatch');
  if(!id)throw Error('Select a matching voice.');
@@ -354,7 +388,9 @@ function engineControls(backend){
  for(const opt of document.querySelectorAll('.liveTargets'))opt.hidden=opt.disabled=!fast;
  $('myVoices').hidden=!fast||!profiles.size;
  $('myVoices').disabled=!fast;
- $('adaptControl').hidden=!fast||!(profiles.get(val('starterVoice'))??catalog[val('starterVoice')])?.adapter;
+ const target=profiles.get(val('starterVoice'))??catalog[val('starterVoice')];
+ $('adaptControl').hidden=!fast||!target?.adapter;
+ $('mixCaption').textContent=target?.calibration!=null?'Test phrase · '+target.calibration+'% matched closest':'Profile only → trained';
  if(!fast&&!RVC_IDS.includes(val('starterVoice')))$('starterVoice').value='en_m';
  if(!fast)$('rvcChoice').value=val('starterVoice');
  $('accelerationLabel').hidden=$('speedLabel').hidden=$('bufferLabel').hidden=!fast;
@@ -387,7 +423,8 @@ async function initModel(m,checkpoint=null){
  const fast=m.backend==='stream';
  if(worker&&((loaded?.backend==='stream')!==fast||(fast&&loaded.precision!==m.precision)))endWorker();
  if(m.adapter&&loaded?.selection!==m.selection){
-  $('adaptStrength').value='100';$('adaptStrength').oninput();
+  const v=profiles.get(m.selection);
+  $('adaptStrength').value=String(v?.strength??v?.calibration??50);$('adaptStrength').oninput();
  }
  initializing=true;loaded=null;setQuick(false);
  $('activeVoice').textContent='Loading voice…';
@@ -909,7 +946,7 @@ on('liveRecStop',()=>{
 });
 on('checkGpu',async()=>{if(!navigator.gpu)throw Error('WebGPU unavailable');const adapter=await navigator.gpu.requestAdapter();if(!adapter)throw Error('No WebGPU adapter');const t={format:'resonance-rvc-tail-v1',rvcVersion:'v2',sampleRate:40000,channels:1,kernel:1,weights:[.2,0]};const tail=await createTail(t);try{const a=new Float32Array(400).fill(.5),y=new Float32Array(400).fill(.3),before=await tail.run(a,400,y,0,true);await tail.run(a,400,y,.001);const after=await tail.run(a,400,y,0,true),s=await tail.checkpoint();const passed=Math.abs(before.audio[0]-Math.tanh(.1))<1e-5&&after.loss<before.loss&&s.step===1&&s.weights[0]!==.2;$('gpu').textContent=passed?'GPU kernel test passed':'GPU kernel test failed';$('deviceStats').textContent=pretty({gpuKernelTest:passed,adapter:adapter.info?.description||adapter.info?.architecture||'Not disclosed',fp16:adapter.features.has('shader-f16'),maxBufferSize:adapter.limits.maxBufferSize,maxStorageBufferBindingSize:adapter.limits.maxStorageBufferBindingSize,threads:navigator.hardwareConcurrency,storage:await navigator.storage.estimate(),opfs:!!navigator.storage.getDirectory,lossBefore:before.loss,lossAfter:after.loss,steps:s.step,note:'Synthetic numerical kernel test only, not pretrained RVC voice validation'});}finally{tail.dispose();}});
 on('persist',async()=>msg(await navigator.storage.persist()?'Persistent storage granted':'Persistence not granted by browser'));
-async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v11'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
+async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v12'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
  const fast=Object.values(graphs).every(([, ,digest])=>saved.has('asset:'+digest));
  const studio=Object.values(studioGraphs).every(([, ,digest])=>saved.has('asset:'+digest));
  const rvc=!!(await get('models','active'));

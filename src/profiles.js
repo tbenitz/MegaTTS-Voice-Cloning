@@ -1,5 +1,6 @@
 import {validateAdapter} from './projection.js';
 // MeanVC2 expects the speaker encoder's raw 256 floats, including their scale.
+export const STRENGTHS=[0,25,50,75,100];
 export const PROFILE_PREFIX='fast-profile:';
 const FORMAT='resonance-meanvc2-v1';
 const RATE=16000, WINDOW=320, BUDGET=8*RATE;
@@ -17,6 +18,8 @@ export function readProfile(data){
   const v=profile(data.name,data.embedding);
   if(data.adapter){
     v.adapter=validateAdapter(data.adapter);
+    if(STRENGTHS.includes(data.calibration))v.calibration=data.calibration;
+    if(Number.isInteger(data.strength)&&data.strength>=0&&data.strength<=100)v.strength=data.strength;
     const m=data.metrics;
     if(m&&['baseline','best','epoch','updates','seconds','trainFrames','testFrames'].every(k=>
         Number.isFinite(m[k])&&m[k]>0&&m[k]<=100000)&&m.best<m.baseline&&m.epoch<=m.updates){
@@ -167,7 +170,14 @@ export async function fromFiles(files,signal,limit=1){
   return passages(clips,limit);
 }
 
-export function extract(parts,file,signal,update,anchor){
+export function closestStrength(vectors,anchor){
+ if(vectors.length!==STRENGTHS.length)throw Error('Incomplete strength comparison.');
+ profile('target',anchor);
+ const scores=vectors.map(v=>cosine(profile('trial',v).embedding,anchor));
+ return STRENGTHS[scores.indexOf(Math.max(...scores))];
+}
+
+export function extract(parts,file,signal,update,anchor,compare=false){
   signal.throwIfAborted();
   const worker=new Worker(new URL('./speaker-worker.js',import.meta.url),{type:'module'});
   let cancel;
@@ -180,7 +190,7 @@ export function extract(parts,file,signal,update,anchor){
       else if(data.error)reject(Error(data.error));
       else resolve(data);
     };
-    worker.postMessage({parts,file,anchor},parts.map(p=>p.buffer));
+    worker.postMessage({parts,file,anchor,compare},parts.map(p=>p.buffer));
   }).finally(()=>{
     signal.removeEventListener('abort',cancel);
     worker.terminate();

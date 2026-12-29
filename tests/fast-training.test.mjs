@@ -100,3 +100,19 @@ test('four trained synthetic presets load distinct validated projection weights'
   assert.equal(validateAdapter(v.adapter).weights.length,41040);
  }
 });
+
+test('speaker comparison can select an intermediate strength or leave the original profile active',async()=>{
+ const {closestStrength}=await import('../src/profiles.js');
+ const target=Array(256).fill(.1);
+ const other=Array.from(target,(x,i)=>i%2?-x:x);
+ const variants=[other,other,target,other,other];
+ assert.equal(closestStrength(variants,target),50);
+ assert.equal(closestStrength([target,...variants.slice(0,4)],target),0);
+ assert.throws(()=>closestStrength([],target));
+ assert.throws(()=>closestStrength([target,target,target,target,[NaN]],target));
+ const v={...profile('Voice',target),adapter:{version:'meanvc2-projection-v1',weights:new Array(WEIGHTS).fill(.001)},
+  calibration:0,strength:35};
+ assert.deepEqual(readProfile(v),v);
+ assert.equal(readProfile({...v,calibration:88}).calibration,undefined);
+ assert.equal(readProfile({...v,strength:-1}).strength,undefined);
+});

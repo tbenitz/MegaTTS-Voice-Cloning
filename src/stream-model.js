@@ -155,9 +155,9 @@ export class StreamModel {
   }
   async synthesize(cond,steps){
     if(this.position>=4000)this.resetKV();
-    const x=zeros(16*80);
+    const x=zeros(16*80),random=this.random??Math.random;
     for(let i=0;i<x.length;i+=2){
-      const r=Math.sqrt(-2*Math.log(1-Math.random())), a=2*Math.PI*Math.random();
+      const r=Math.sqrt(-2*Math.log(1-random())), a=2*Math.PI*random();
       x[i]=r*Math.cos(a);x[i+1]=r*Math.sin(a);
     }
     if(this.noiseTail)x.set(this.noiseTail);
