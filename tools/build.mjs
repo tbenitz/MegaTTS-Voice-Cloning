@@ -8,5 +8,7 @@ if(!names.includes('ort.webgpu.min.mjs')||!names.some(n=>n.endsWith('.wasm')))th
 for(const name of names)await cp(source+'/'+name,'dist/runtime/'+name);
 await build({entryPoints:['tools/onnx-entry.mjs'],bundle:true,format:'esm',platform:'browser',outfile:'dist/runtime/onnx-proto.mjs',minify:true});
 names.push('onnx-proto.mjs');
+await build({entryPoints:['tools/rvc-entry.mjs'],bundle:true,format:'esm',platform:'browser',outfile:'dist/runtime/rvc-converter.mjs',minify:true});
+names.push('rvc-converter.mjs');
 const src=(await readdir('src')).filter(n=>n.endsWith('.js')).map(n=>'src/'+n);
 await writeFile('dist/assets.json',JSON.stringify(['index.html','style.css','sw.js','assets.json',...src,...names.map(n=>'runtime/'+n)]));

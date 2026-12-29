@@ -20,6 +20,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --package-lock=false --no-audit --no-fund rvc-onnx-web@1.0.0 fflate@0.8.2
       - run: npm test
       - run: python -m py_compile tools/split_rvc.py
       - run: npm run build

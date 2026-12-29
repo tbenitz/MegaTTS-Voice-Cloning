@@ -6,11 +6,17 @@ export const MODEL_PACK={
  female:{url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/45908909e0e1b01ae45c8254ef939045d221b510/browser/ne_rvc_f01.512.fp16.onnx',bytes:58180914,sha256:'130037d43ef75cea3a241df43b1113b477fb8d9fad6310fb3bde95e99c749ad0',license:'CC-BY-4.0'},
  config:{version:'v2',sampleRate:48000,speaker:0,fixedFrames:512}
 };
+export const EXTRA_VOICES={
+ en_m:{source:'VCTK p226 — English male',format:'pth',url:'https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/M/p226/Mp226.pth',sha256:'3c4c2e8ea977d7c08793126aace4baa47028b4c1bf7cd46ae5a9c359b0216693',maxBytes:64000000,license:'Apache-2.0'},
+ en_f:{source:'VCTK p231 — English female',format:'pth',url:'https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/F/p231/Fp231.pth',sha256:'26d3c122a6429a0a1925cb12098408b9d41967089e08098b95a7b4f593e2e372',maxBytes:64000000,license:'Apache-2.0'},
+ male:{source:'Ampixa Nepali M01 dynamic',format:'onnx',url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/f9b5822/browser-dynamic-v1/models/ne_rvc_m01.dynamic.mixed.onnx',sha256:'87cea3cee314e0e62b1538394f3ce7e21f73fbd61e8464065abd83fc1dd77755',maxBytes:65000000,license:'CC-BY-4.0'},
+ female:{source:'Ampixa Nepali F01 dynamic',format:'onnx',url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/f9b5822/browser-dynamic-v1/models/ne_rvc_f01.dynamic.mixed.onnx',sha256:'00390aeed46c63ce9929c6cb2b01a379fd5cf27c65940e7e612c2e8c40e6c98f',maxBytes:65000000,license:'CC-BY-4.0'}
+};
 export async function downloadAsset(asset,signal,onProgress){
  const r=await fetch(asset.url,{signal,credentials:'omit',referrerPolicy:'no-referrer'});if(!r.ok)throw Error('Model download failed: HTTP '+r.status);
- const reader=r.body.getReader(),chunks=[];let received=0;const start=performance.now();
- try{while(true){const {done,value}=await reader.read();if(done)break;received+=value.length;if(received>asset.bytes)throw Error('Model exceeded pinned size');chunks.push(value);onProgress?.(received,asset.bytes,received/Math.max(.001,(performance.now()-start)/1000));}}finally{reader.releaseLock();}
- const b=new Blob(chunks,{type:'application/octet-stream'});if(b.size!==asset.bytes||await hash(b)!==asset.sha256)throw Error('Model integrity verification failed');return b;
+ const reader=r.body.getReader(),chunks=[],total=asset.bytes||Number(r.headers.get('content-length'))||0;let received=0;const start=performance.now();
+ try{while(true){const {done,value}=await reader.read();if(done)break;received+=value.length;if(received>(asset.bytes||asset.maxBytes))throw Error('Model exceeded expected size limit');chunks.push(value);onProgress?.(received,total,received/Math.max(.001,(performance.now()-start)/1000));}}finally{reader.releaseLock();}
+ const b=new Blob(chunks,{type:'application/octet-stream'});if((asset.bytes&&b.size!==asset.bytes)||await hash(b)!==asset.sha256)throw Error('Model integrity verification failed');return b;
 }
 function half(n){const sign=n&0x8000?-1:1,e=(n>>10)&31,f=n&1023;return e===0?sign*2**-14*(f/1024):e===31?(f?NaN:sign*Infinity):sign*2**(e-15)*(1+f/1024);}
 function floats(t){const n=t.dims.map(Number).reduce((a,b)=>a*b,1);const data=t.rawData;

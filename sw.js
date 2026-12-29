@@ -1,4 +1,4 @@
-const CACHE='resonance-live-2026-12-v4';
+const CACHE='resonance-live-2026-12-v5';
 self.addEventListener('install',event=>event.waitUntil((async()=>{const list=await fetch('./assets.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Asset manifest missing');return r.json();});const c=await caches.open(CACHE);for(const path of list)await c.add(new Request(new URL(path,self.registration.scope),{cache:'reload'}));await self.skipWaiting();})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('resonance-live-')&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
 self.addEventListener('fetch',event=>{if(event.request.method!=='GET'||!event.request.url.startsWith(self.registration.scope))return;event.respondWith((async()=>{const c=await caches.open(CACHE),hit=await c.match(event.request);if(hit)return hit;if(event.request.mode==='navigate'){const index=await c.match(new URL('index.html',self.registration.scope));if(index)return index;}return fetch(event.request);})());});
