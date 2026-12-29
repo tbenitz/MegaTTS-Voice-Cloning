@@ -1,5 +1,7 @@
 # Preparing RVC models (development-time only)
 
+The app includes an on-device browser splitter for compatible FP32/FP16 terminal Conv/Tanh graphs and an optional pinned model download. The following older Python method is an alternative for developers.
+
 1. Obtain licensed, authorized RVC v1/v2 F0 inference model and matching ContentVec. Use upstream trusted export tooling to convert a verified source checkpoint on a development machine, **not** the user's Chromebook. Do not execute arbitrary PTH pickles. For browser use, ensure ONNX input names and shapes match docs/architecture.md.
 2. For experimental final-convolution adaptation install Python 3.11+, numpy and onnx in the development environment.
 3. Run:

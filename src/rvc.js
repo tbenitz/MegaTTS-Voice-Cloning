@@ -8,7 +8,7 @@ export class RVC {
   if(!navigator.gpu)throw Error('WebGPU is required by this studio');this.cfg=config;this.ort=await runtime();this.backend=backend;
   if(!['v1','v2'].includes(config.version)||![32000,40000,48000].includes(config.sampleRate))throw Error('Unsupported RVC configuration');
   if(backend!=='webgpu'&&backend!=='wasm')throw Error('Unsupported backend');
-  const create=async(blob,provider)=>this.ort.InferenceSession.create(new Uint8Array(await blob.arrayBuffer()),{executionProviders:[provider],logSeverityLevel:1,enableProfiling:true});
+  const create=async(blob,provider)=>this.ort.InferenceSession.create(new Uint8Array(await blob.arrayBuffer()),{executionProviders:[provider],logSeverityLevel:2,enableProfiling:false});
   const start=performance.now();
   try{
    this.encoder=await create(encoder,'webgpu');
@@ -16,9 +16,10 @@ export class RVC {
    this.model=await create(model,backend);
    if(tail){validateTail(tail);if(tail.sampleRate!==config.sampleRate||tail.rvcVersion!==config.version)throw Error('Tail and configuration mismatch');this.tail=await createTail(tail,checkpoint);this.tailMeta=tail;}
    const inputs=this.model.inputNames;
-   for(const key of ['phone','pitch','pitchf','ds','rnd'])if(!inputs.includes(key))throw Error('Unsupported generator input: missing '+key);
-   if(inputs.some(k=>!['phone','phone_lengths','pitch','pitchf','ds','rnd'].includes(k)))throw Error('Unexpected generator inputs: '+inputs.join(', '));
-   if(this.encoder.inputNames.join(',')!=='source')throw Error('This version requires single-input ContentVec named source');
+   this.alias={pitchf:inputs.includes('nsff0')?'nsff0':'pitchf',ds:inputs.includes('sid')?'sid':'ds',rnd:inputs.includes('noise')?'noise':'rnd'};
+   for(const key of ['phone','pitch',this.alias.pitchf,this.alias.ds,this.alias.rnd])if(!inputs.includes(key))throw Error('Unsupported generator input: missing '+key);
+   if(inputs.some(k=>!['phone','phone_lengths','pitch',this.alias.pitchf,this.alias.ds,this.alias.rnd].includes(k)))throw Error('Unexpected generator inputs: '+inputs.join(', '));
+   if(!['source','audio'].includes(this.encoder.inputNames.join(',')))throw Error('Requires a recognized single-input ContentVec graph');
    if(this.rmvpe&&this.rmvpe.inputNames.join(',')!=='waveform')throw Error('RMVPE import requires a waveform-to-F0 graph, not a mel graph');
    return {initMs:performance.now()-start,encoderInputs:this.encoder.inputNames,generatorInputs:inputs,requestedEncoderProvider:'webgpu',requestedGeneratorProvider:backend,placement:'Provider request only; operator placement not independently verified'};
   }catch(e){await this.dispose();throw e;}
@@ -27,8 +28,8 @@ export class RVC {
   const start=performance.now(),T=this.ort.Tensor;let enc,rt,et,pt;
   const original=audio.length, padded=new Float32Array(Math.max(3200,Math.ceil(original/320)*320));padded.set(audio);
   try{
-   et=new T('float32',padded,[1,1,padded.length]);enc=await this.encoder.run({source:et});
-   const o=enc[this.encoder.outputNames[0]],dim=this.cfg.version==='v2'?768:256;
+   const key=this.encoder.inputNames[0];et=new T('float32',padded,key==='audio'?[1,padded.length]:[1,1,padded.length]);enc=await this.encoder.run({[key]:et});
+   const outputName=key==='audio'?(this.cfg.version==='v2'?'unit12':'units9'):this.encoder.outputNames[0],o=enc[outputName],dim=this.cfg.version==='v2'?768:256;if(!o)throw Error('Expected ContentVec feature output absent');
    if(o.dims.length!==3||o.dims[0]!==1)throw Error('Unexpected ContentVec shape '+o.dims);
    const cf=o.dims[1]===dim;if(!cf&&o.dims[2]!==dim)throw Error('Content encoder not compatible with '+this.cfg.version);
    const frames=cf?o.dims[2]:o.dims[1],n=Math.min(Math.floor(original/160),frames*2),data=finite(o.data),features=new Float32Array(n*dim);if(n<1)throw Error('Audio too short');
@@ -41,12 +42,13 @@ export class RVC {
   }finally{et?.dispose();pt?.dispose();for(const x of Object.values(enc??{}))x.dispose();for(const x of Object.values(rt??{}))x.dispose();}
  }
  async hidden(feat,index=null,rate=0){
-  const T=this.ort.Tensor,{n,dim,features,f0}=feat,phone=rate&&index?retrieve(features,n,dim,index,rate):features;
+  const T=this.ort.Tensor,{n:valid,dim,features,f0:sourceF0}=feat,n=this.cfg.fixedFrames||valid; if(valid>n)throw Error('Too many frames for fixed-size generator');
+  const phone=new Float32Array(n*dim),f0=new Float32Array(n);phone.set(rate&&index?retrieve(features,valid,dim,index,rate):features);f0.set(sourceF0);
   // Fixed deterministic latent noise, to make comparisons and resume reproducible.
   let seed=123456789;const rand=()=>{seed=(1664525*seed+1013904223)>>>0;return (seed+.5)/4294967296;};
   const rnd=new Float32Array(192*n);for(let i=0;i<rnd.length;i+=2){const amp=Math.sqrt(-2*Math.log(rand())),a=2*Math.PI*rand();rnd[i]=amp*Math.cos(a);if(i+1<rnd.length)rnd[i+1]=amp*Math.sin(a);}
-  const values={phone:new T('float32',phone,[1,n,dim]),phone_lengths:new T('int64',BigInt64Array.of(BigInt(n)),[1]),pitch:new T('int64',coarsePitch(f0),[1,n]),pitchf:new T('float32',f0,[1,n]),ds:new T('int64',BigInt64Array.of(BigInt(this.cfg.speaker||0)),[1]),rnd:new T('float32',rnd,[1,192,n])};
-  let result;try{const feeds=Object.fromEntries(this.model.inputNames.map(k=>[k,values[k]]));result=await this.model.run(feeds);const o=result[this.tailMeta?.hiddenOutput??this.model.outputNames[0]];if(!o)throw Error('Expected output missing');const data=finite(Float32Array.from(o.data));return {data,dims:o.dims};}finally{Object.values(values).forEach(t=>t.dispose());Object.values(result??{}).forEach(t=>t.dispose());}
+  const values={phone:new T('float32',phone,[1,n,dim]),phone_lengths:new T('int64',BigInt64Array.of(BigInt(valid)),[1]),pitch:new T('int64',coarsePitch(f0),[1,n]),[this.alias.pitchf]:new T('float32',f0,[1,n]),[this.alias.ds]:new T('int64',BigInt64Array.of(BigInt(this.cfg.speaker||0)),[1]),[this.alias.rnd]:new T('float32',rnd,[1,192,n])};
+  let result;try{const feeds=Object.fromEntries(this.model.inputNames.map(k=>[k,values[k]]));result=await this.model.run(feeds);const o=result[this.tailMeta?.hiddenOutput??this.model.outputNames[0]];if(!o)throw Error('Expected output missing');let data=finite(Float32Array.from(o.data)),dims=Array.from(o.dims);if(dims.length!==3||dims[0]!==1)throw Error('Expected [1,C,T] generator output');if(this.cfg.fixedFrames){const frames=Math.min(dims[2],Math.floor(valid*this.cfg.sampleRate/100)),crop=new Float32Array(dims[1]*frames);for(let i=0;i<dims[1];i++)crop.set(data.subarray(i*dims[2],i*dims[2]+frames),i*frames);data=crop;dims[2]=frames;}return {data,dims};}finally{Object.values(values).forEach(t=>t.dispose());Object.values(result??{}).forEach(t=>t.dispose());}
  }
  async convert(audio,{shift=0,index=null,retrieval=0}={}){
   const started=performance.now();const f=await this.features(audio,shift),s=performance.now(),h=await this.hidden(f,index,retrieval);let pcm=h.data;
