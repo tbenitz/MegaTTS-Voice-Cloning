@@ -47,7 +47,7 @@ export async function splitOnnx(blob,config){
 // changes intermediate arithmetic precision; not bit-identical to the FP16 graph.
 export async function promoteFp16(blob){
  const {onnx}=await import('../runtime/onnx-proto.mjs'),model=onnx.ModelProto.decode(new Uint8Array(await blob.arrayBuffer()));
- function tensor(t){if(t?.dataType!==10)return;const a=floats(t),buf=new Uint8Array(a.length*4),d=new DataView(buf.buffer);for(let i=0;i<a.length;i++)d.setFloat32(i*4,a[i],true);t.rawData=buf;t.int32Data=[];t.floatData=[];t.dataType=1;}
+ function tensor(t){if(t?.dataType!==10)return;const n=t.dims.map(Number).reduce((a,b)=>a*b,1),buf=new Uint8Array(n*4),d=new DataView(buf.buffer);if(t.rawData?.length===n*2){const src=new DataView(t.rawData.buffer,t.rawData.byteOffset,t.rawData.byteLength);for(let i=0;i<n;i++)d.setFloat32(i*4,half(src.getUint16(i*2,true)),true);}else{const a=floats(t);for(let i=0;i<n;i++)d.setFloat32(i*4,a[i],true);}t.rawData=buf;t.int32Data=[];t.floatData=[];t.dataType=1;}
  function type(t){if(!t)return;if(t.tensorType?.elemType===10)t.tensorType.elemType=1;if(t.sequenceType)type(t.sequenceType.elemType);if(t.optionalType)type(t.optionalType.elemType);}
  function graph(g){for(const t of g.initializer??[])tensor(t);for(const v of [...g.input,...g.output,...g.valueInfo])type(v.type);for(const n of g.node){for(const a of n.attribute){if(n.opType==='Cast'&&a.name==='to'&&Number(a.i)===10)a.i=1;if(a.t)tensor(a.t);for(const t of a.tensors??[])tensor(t);if(a.g)graph(a.g);for(const g of a.graphs??[])graph(g);}}}
  graph(model.graph);return new Blob([onnx.ModelProto.encode(model).finish()],{type:'application/octet-stream'});
