@@ -5,15 +5,15 @@ async function runtime(){if(!ort){ort=await import('../runtime/ort.webgpu.min.mj
 function finite(x){if(!x.every(Number.isFinite))throw Error('Non-finite neural output');return x;}
 export class RVC {
  async init({encoder,model,rmvpe,config,tail,checkpoint,backend='webgpu'}){
-  if(!navigator.gpu)throw Error('WebGPU is required by this studio');this.cfg=config;this.ort=await runtime();this.backend=backend;
+  if(backend!=='cpu'&&!navigator.gpu)throw Error('WebGPU unavailable; select WASM preview');if(backend==='cpu'&&tail)throw Error('WASM preview requires an unsplit generator');this.cfg=config;this.ort=await runtime();this.backend=backend;
   if(!['v1','v2'].includes(config.version)||![32000,40000,48000].includes(config.sampleRate))throw Error('Unsupported RVC configuration');
-  if(backend!=='webgpu'&&backend!=='wasm')throw Error('Unsupported backend');
+  if(!['webgpu','wasm','cpu'].includes(backend))throw Error('Unsupported backend');
   const create=async(blob,provider)=>this.ort.InferenceSession.create(new Uint8Array(await blob.arrayBuffer()),{executionProviders:[provider],logSeverityLevel:2,enableProfiling:false});
-  const start=performance.now();
+  const start=performance.now(),encoderProvider=backend==='cpu'?'wasm':'webgpu',generatorProvider=backend==='cpu'?'wasm':backend;
   try{
-   this.encoder=await create(encoder,'webgpu');
-   if(rmvpe)this.rmvpe=await create(rmvpe,'webgpu');
-   this.model=await create(model,backend);
+   this.encoder=await create(encoder,encoderProvider);
+   if(rmvpe)this.rmvpe=await create(rmvpe,encoderProvider);
+   this.model=await create(model,generatorProvider);
    if(tail){validateTail(tail);if(tail.sampleRate!==config.sampleRate||tail.rvcVersion!==config.version)throw Error('Tail and configuration mismatch');this.tail=await createTail(tail,checkpoint);this.tailMeta=tail;}
    const inputs=this.model.inputNames;
    this.alias={pitchf:inputs.includes('nsff0')?'nsff0':'pitchf',ds:inputs.includes('sid')?'sid':'ds',rnd:inputs.includes('noise')?'noise':'rnd'};
@@ -21,7 +21,7 @@ export class RVC {
    if(inputs.some(k=>!['phone','phone_lengths','pitch',this.alias.pitchf,this.alias.ds,this.alias.rnd].includes(k)))throw Error('Unexpected generator inputs: '+inputs.join(', '));
    if(!['source','audio'].includes(this.encoder.inputNames.join(',')))throw Error('Requires a recognized single-input ContentVec graph');
    if(this.rmvpe&&this.rmvpe.inputNames.join(',')!=='waveform')throw Error('RMVPE import requires a waveform-to-F0 graph, not a mel graph');
-   return {initMs:performance.now()-start,encoderInputs:this.encoder.inputNames,generatorInputs:inputs,requestedEncoderProvider:'webgpu',requestedGeneratorProvider:backend,placement:'Provider request only; operator placement not independently verified'};
+   return {initMs:performance.now()-start,encoderInputs:this.encoder.inputNames,generatorInputs:inputs,requestedEncoderProvider:encoderProvider,requestedGeneratorProvider:generatorProvider,placement:'Provider request only; operator placement not independently verified'};
   }catch(e){await this.dispose();throw e;}
  }
  async features(audio,shift=0){

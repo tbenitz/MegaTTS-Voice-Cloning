@@ -3,6 +3,7 @@ import {hash} from './dsp.js';
 export const MODEL_PACK={
  contentvec:{url:'https://huggingface.co/ampixa/rvc-browser-runtime/resolve/ed5bd2abe148838c211d6339d2594272e97f8234/contentvec.fp16.onnx',bytes:189437475,sha256:'205d92e4dea32ba9f309608e05209c01f0f8e35ed927c6d80ac98464e91cca83',license:'GPL-3.0'},
  generator:{url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/45908909e0e1b01ae45c8254ef939045d221b510/browser/ne_rvc_m01.512.fp16.onnx',bytes:58180914,sha256:'992fdea367d17036db7cf9b7a9250b2ed4d51454600523869e8fd49be069c222',license:'CC-BY-4.0'},
+ female:{url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/45908909e0e1b01ae45c8254ef939045d221b510/browser/ne_rvc_f01.512.fp16.onnx',bytes:58180914,sha256:'130037d43ef75cea3a241df43b1113b477fb8d9fad6310fb3bde95e99c749ad0',license:'CC-BY-4.0'},
  config:{version:'v2',sampleRate:48000,speaker:0,fixedFrames:512}
 };
 export async function downloadAsset(asset,signal,onProgress){
