@@ -1,4 +1,4 @@
-name: Validate and deploy browser lab
+name: Validate and deploy RESONANCE LIVE
 on:
   push:
     branches: [main]
@@ -18,9 +18,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
+          cache: npm
+      - run: npm ci --no-audit --no-fund
       - run: npm test
-      - run: python -m py_compile tools/export_wavvae.py
+      - run: python -m py_compile tools/split_rvc.py
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

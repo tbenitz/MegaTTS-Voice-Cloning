@@ -1,14 +1,17 @@
-# MegaTTS3 Local Voice Studio
+# RESONANCE LIVE
+Experimental private browser RVC studio, replacing the previous MegaTTS3 research project in this repository. It is **not a completed custom-voice training release**: the GPU final-layer fitting kernel has passed a numerical test, but real pretrained RVC end-to-end training, voice fidelity, latency and 8 GB Chromebook suitability remain unverified.
 
-**Research-stage port, not a functioning voice cloning or TTS application yet.** No remote inference or browser speech synthesis. The first milestone is to export and validate the actual WavVAE graphs, then run those graphs in the browser. Reference audio must be authorized.
+## Run
+- Published target: https://tbenitz.github.io/MegaTTS-Voice-Cloning/
+- Build locally for development: `npm ci && npm test && npm run build`, then serve the `dist/` directory over HTTPS or localhost.
+- No backend, external inference API or personal-audio transfer. Runtime dependencies are bundled into the Pages build.
+- Import authorized RVC components from Model Manager. No pretrained weights bundled; the deployment itself cannot generate a voice until compatible components are supplied.
 
-- [Architecture and blockers](docs/architecture.md)
-- [Conversion procedure](tools/README.md)
-- Browser lab: run npm install and npm run dev for development; GitHub Pages build uses npm run build.
-- Model checkpoint inventory: models/source-manifest.json.
-- A local WAV preparation and real WebGPU compute diagnostic are provided; the ONNX graph tester accepts locally imported model files. These are experimental component tests, not voice cloning.
-- No model downloads are initiated automatically. No voices, text, recordings or diagnostics are sent to remote inference services.
+## Implemented
+Local audio decoding, quality statistics, originals/segments in IndexedDB, guided microphone recording, ONNX ContentVec and RVC graph import, waveform-F0 RMVPE option, non-neural autocorrelation alternative, worker inference, GPU final-convolution fitting, per-step persisted weights/Adam moments, held-out evaluation, retrieval index, custom adaptation export/import, file conversion, bounded microphone streaming and output recording, device test, app caching. Inference/training with actual pretrained components remains **unverified**.
 
-## Acceptance gate
+## Model contract
+See [architecture and verification](docs/architecture.md) and [splitter instructions](tools/README.md). Conventional RVC checkpoints must be exported to a compatible ONNX graph first. For experimental training, obtain `body.onnx` and `tail.json` using the development-time splitter. This is genuine last-layer adaptation only, not standard full RVC GAN training. The exported adaptation requires the exact frozen generator and encoder (not a standalone compatible PTH).
 
-Do not enable speech generation until all model components, reference alignment, G2P, duration state, diffusion scheduler and decoder work together with measured browser output parity, actual WebGPU execution, memory checks and an offline reload test. No quantization variant is currently verified. See docs/architecture.md.
+## Safety and privacy
+Use only your own or authorized voice recordings. No remotely served inference, impersonation/authentication features, or telemetry. The browser cannot create a system virtual microphone.

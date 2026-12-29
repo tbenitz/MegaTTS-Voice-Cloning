@@ -1,30 +1,38 @@
-# Architecture audit
+# Technical implementation and verification
 
-Sources: https://github.com/bytedance/MegaTTS3 ; https://huggingface.co/spaces/mrfakename/MegaTTS3-Voice-Cloning/blob/main/tts/infer_cli.py ; https://huggingface.co/spaces/mrfakename/MegaTTS3-Voice-Cloning/blob/main/tts/frontend_function.py ; https://huggingface.co/mrfakename/MegaTTS3-VoiceCloning/tree/main . The third-party model card credits ACoderPassBy/MegaTTS-SFT and declares Apache-2.0; independently check provenance and usage rights before redistribution. Official checkpoints intentionally omit the encoder.
+## Sources and architecture
+- Official RVC: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
+- Official ONNX export contract: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion/blob/develop/rvc/modules/onnx/export.py
+- w-okada real-time converter: https://github.com/w-okada/voice-changer
+- ORT Web: https://github.com/microsoft/onnxruntime
+- Community browser RVC: https://github.com/moyue23/rvc-web-runtime (docs report WebGPU support for ContentVec/RMVPE but generator kernel failures; its WASM generator is not proof of an all-GPU pipeline)
+- Example browser encoder/pitch assets: https://huggingface.co/ampixa/rvc-browser-runtime (GPL-3.0; check applicable rights; RMVPE graph signature must be inspected before using here)
+- TF.js: https://github.com/tensorflow/tfjs and Transformers.js: https://github.com/huggingface/transformers.js. Neither is assumed to perform RVC backpropagation. ORT Web here is inference-only.
 
-## Actual execution stages
+RVC v1/v2 use 256/768 content feature dimensions respectively, F0 coarse and continuous conditioning, speaker conditioning and a VITS-style generator with neural source-filter vocoder. Conventional training includes posterior/flow/acoustic generator and discriminator losses. The selected low-memory experiment instead freezes all but the final convolution. The splitter accepts a strict terminal FP32 Conv1d followed by tanh, and records the exact body hash. It does not convert arbitrary PTH, non-F0, alternative-generator, or incompatible exports.
 
-1. Decode mono 24 kHz waveform; reference inference pads to the model window boundary and appends 12,000 zeros. The original also computes BS.1770 loudness.
-2. Reference alignment uses 16 kHz Whisper log-mel features, custom Whisper encoder plus autoregressive logits until token 799 (start 798, up to 768 iterations). Convert alignment tokens into phoneme/tone and frame mappings, trim to multiples of 8.
-3. WavVAE encoder (SEANet-style downsampling 6×5×4×4×2) projects to 64 posterior parameters. The Gaussian posterior provides 32-dimensional latent samples at nominal 25 Hz. Crop to alignment length divided by 4. Export mean/std rather than embedding uncontrolled random draws inside graph.
-4. AR duration model creates context duration codes and incremental state from reference alignment; duration prediction must reuse equivalent state per text segment.
-5. Chinese/English normalization, language detection, segmentation and Qwen2 G2P (24 layers, hidden 896, vocabulary 168896) produce phone/tone tokens. The reference uses greedy top-k=1 with special reserved tokens, not ordinary Qwen chat prompts.
-6. Prepare aligned phone, tone, latent, mask and position inputs. Diffusion Transformer (official backbone 450M parameters) uses configurable timesteps and two sequence guidance weights. Export a single denoising step and implement the exact upstream scheduler after auditing it.
-7. Restore prompt latents before WavVAE decoder. Decoder projects 32→320 then upsamples to generate audio; remove prompt samples at latent frames × 4 × 240, normalize loudness and combine segments.
-8. Persist reusable alignment tensors and duration context together with latents, not latent alone. Cache version/revision and settings.
+## Real inference contract
+- ContentVec: single float32 input `source`, shape [1,1,samples] at 16 kHz, first output [1,768,T] or [1,T,768] (256 for v1). Twofold nearest-frame expansion to 100 Hz.
+- Optional RMVPE: specifically waveform float input `waveform` [1,samples] and direct Hz output [1,T]. Mel/salience exports are deliberately rejected. Otherwise normalized autocorrelation estimates F0 on CPU (not a neural pitch model).
+- RVC graph: `phone` [1,T,D], `phone_lengths` [1] if present, `pitch` [1,T], `pitchf` [1,T], `ds` [1], `rnd` [1,192,T]. Int64 for discrete inputs. Audio [1,1,samples] for ordinary graph or activation [1,C,samples] for split graph. Rate and speaker index must match actual source model configuration. No automatic model discovery/download.
+- WebGPU requested for encoder and generator, optional explicit WASM generator for existing-model conversion only. ORT may internally place unsupported nodes on CPU; provider request is not an independently verified placement report. No claim of full neural WebGPU execution yet.
+- Bounded live capture uses AudioWorklet, Worker, input context and output fade; drops blocks when busy. This is a chunked experimental streaming pipeline, not verified 100–250 ms real-time performance. Offline file conversion uses overlapping context and trims/fades blocks; not guaranteed seamless. Waveform duration may differ slightly from original. No browser-wide virtual microphone.
 
-## Conversion gates
+## Actual mathematical training
+Only real weights from the imported generator's terminal convolution are used, plus a bias initialized from the original (zero if absent). Trainable parameters: C*K+1. The frozen graph emits hidden activations, final kernel performs zero-padded stride-1 convolution plus tanh. For each 10 ms window compute mean squared samples E, then squared difference of log(E+eps) to target window log-energy. The exact derivative through tanh and convolution is implemented in WGSL. Weights and first/second moments are updated by Adam on GPU with clipped gradients. Readbacks are used for numerical checks and checkpoint storage. Each segment is limited to three seconds; frozen-body activations move through CPU memory before being uploaded to the tail. Frozen graph itself can still exceed the Chromebook's available GPU memory.
 
-| Component | Source size (rounded) | Status |
-|---|---:|---|
-| WavVAE combined checkpoint | 1.02 GB | FP32 export harness authored; not run |
-| Aligner | 218 MB | Architecture identified; export pending |
-| Duration LM | 268 MB | Architecture identified; state export pending |
-| G2P | 1.04 GB folder | Qwen2 config verified; tokenizer/ONNX generation port pending |
-| DiT | 1.84 GB | Architecture identified; denoising step/scheduler port pending |
+This objective avoids raw waveform phase sensitivity but only directly matches amplitude envelopes; it is NOT equivalent to original multi-resolution mel, adversarial, KL, feature-matching or speaker-similarity objectives. Target speaker identity improvement must be evaluated by listening and speaker similarity. Consequently the application cannot currently be called a verified genuine custom RVC voice creator. No full model training or neural speaker embedding optimization is claimed.
 
-Total source repo 4.39 GB. These are file sizes, not measured inference memory. Raw uniform 8-bit compression of FP32 checkpoints is not a trustworthy size prediction because G2P is BF16 and other assets are mixed. FP32 first for parity; FP16 only after adapter feature test; INT4/INT8 weight-only only for compatible operators after validation. Convolution, transpose-convolution, attention, dynamic masking, stateful loops and random sampling require separate review. No tested browser model variant or speed claims. G2P, aligner and duration autoregression must not be silently moved to CPU.
+Checkpoint metadata includes actual weights and Adam moments, completed steps, epoch/batch, LR, data IDs and model hashes. Training splits by recording when multiple sources are available, otherwise held-out segments from one source (weak validation). Features cached by base hash. Retrieval is a sampled brute-force 1-NN index, not standard FAISS; it is exported only as a proprietary application attachment.
 
-## Release criteria
+## Verified locally
+- Node tests: 5/5 passed (statistics, segmentation, pitch/resampling, WAV header, manifest rejection).
+- Production build: npm dependency install and static runtime bundling succeeded.
+- Headless Chromium with **SwiftShader software WebGPU**, not a physical GPU: app starts, diagnostic passes, ORT web 1.23.2 imports.
+- Synthetic two-channel, three-tap convolution fixture: max forward difference vs CPU reference 8.20e-8; max finite-difference gradient error 8.96e-4; objective 8.360686 -> 7.777125 after one Adam update; weights changed; checkpoint reloaded and resumed at step 2. These are kernel validation data, not voice training results or speed benchmarks.
+- Splitter syntax checked only; actual ONNX extraction, parity and pretrained graph integration not yet verified.
+- Cache installation initiated but offline reload and actual neural operations not yet tested.
+- No real RVC weights, authorized speech training dataset, target physical GPU or extended microphone session was used in these tests.
 
-Run export parity across multiple input lengths (CPU ONNX vs PyTorch). Check exported graph operator inventory. Browser GPU smoke test is not neural GPU execution proof: inspect ONNX Runtime profiling/provider placement; verify no neural CPU fallback, memory peaks, GPU loss recovery, authorized voice comparisons and offline generation. Test on an actual 8 GB Chromebook. Measure initialization, reference encoding, generation and real-time factor. Verify that no audio, text or latents leave device. Only then enable generation and implement long-form queues and full studio UX. No conversion or browser neural test has yet been executed.
+## Acceptance gaps
+Required before completion: ship or document inspected compatible pretrained encoder/generator pairs with checksums and license; validate body+tail parity with original RVC graph on actual speech; verify provider placement without unsupported neural CPU fallback; train on new authorized recordings and evaluate held-out speaker similarity/intelligibility plus listening tests; export/reload conversion and extend live test; measure actual device latency and memory; test offline, cache/recording recovery; improve pitch accuracy, dataset editing, quality evaluation, storage and advanced training modes. Larger/full conventional training is not implemented. Do not present any of these as complete.

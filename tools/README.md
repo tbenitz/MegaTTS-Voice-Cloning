@@ -1,12 +1,13 @@
-# Development-only model conversion
+# Preparing RVC models (development-time only)
 
-This is an experimental export harness; it has not been run with the checkpoint. End users must not need Python. The development machine needs RAM/disk sufficient for checkpoint plus PyTorch and ONNX export. Use a reviewed, pinned checkout of the Hugging Face reference Space (tts/ source, not app.py) and corresponding checkpoint revision. Install its reviewed Python requirements plus torch, onnx, onnxruntime, numpy and PyYAML. Do not run an unknown checkpoint with unrestricted pickle deserialization. Inspect source and provenance first.
+1. Obtain licensed, authorized RVC v1/v2 F0 inference model and matching ContentVec. Use upstream trusted export tooling to convert a verified source checkpoint on a development machine, **not** the user's Chromebook. Do not execute arbitrary PTH pickles. For browser use, ensure ONNX input names and shapes match docs/architecture.md.
+2. For experimental final-convolution adaptation install Python 3.11+, numpy and onnx in the development environment.
+3. Run:
 
-Run:
-```
-python tools/export_wavvae.py --source /path/to/reviewed/space --weights /path/to/checkpoints --out build/wavvae
-```
+    python tools/split_rvc.py authorized-rvc.onnx --version v2 --rate 40000 --out prepared
 
-The script loads the actual WavVAE checkpoint using restricted torch.load and strict state matching; failure is a blocker, not permission to use random weights. It exports posterior mean/std and waveform decoder graphs, validates both with ONNX Runtime CPU against PyTorch at two lengths, and emits SHA-256, parameters, operator counts and tensor metadata. Synthetic signals test numerical parity only, not voice quality. Import each resulting ONNX file into the browser lab to test runtime compatibility. Exported graphs are not included in Git, and are not a complete synthesis pipeline. The converter is deliberately fail-closed on missing/incompatible checkpoints.
+This only accepts a terminal Tanh directly connected to an ordinary FP32 Conv1d with a constant kernel initializer. Unsupported graphs fail. The output is the frozen `body.onnx` and `tail.json` with pretrained convolution parameters, graph SHA-256, hidden output name, and actual model configuration. Compare the original generator output to frozen body followed by GPU convolution before using a real voice: exact samples should agree to a justified numerical tolerance given deterministic input. No original checkpoint weights are auto-downloaded.
 
-No release graph should be published before provenance, parity, operator placement and real-device memory are verified.
+In Model Manager import matching ContentVec, body.onnx and tail.json. Select model native sample rate and version, optionally import a compatible direct waveform-to-F0 RMVPE graph. The browser app stores files locally. Select standard generator without tail for existing-model inference only. WebGPU operator support varies.
+
+No conventional PTH model export is offered. Adaptation JSON is bound to the pretrained base, contains actual weights and optimizer states, and only works with this specific split architecture.
