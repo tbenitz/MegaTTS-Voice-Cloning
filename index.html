@@ -3,7 +3,7 @@
 <body>
 <div class="shell"><aside><div class="brand"><div class="mark">R</div><span>RESONANCE<small>LIVE STUDIO</small></span></div><nav id="nav">
 <button data-page="live" class="selected">◉ &nbsp; Live converter</button><button data-page="training">⇄ &nbsp; Training studio</button><button data-page="dataset">▤ &nbsp; Dataset manager</button><button data-page="record">● &nbsp; Recording studio</button><button data-page="voices">▧ &nbsp; Voice library</button><button data-page="file">↗ &nbsp; File converter</button><button data-page="models">◇ &nbsp; Model manager</button><button data-page="performance">≋ &nbsp; Performance lab</button><button data-page="help">? &nbsp; How it works</button>
-</nav><footer><span class="dot"></span> Local processing only<br><small>Version 0.7.0</small></footer></aside>
+</nav><footer><span class="dot"></span> Local processing only<br><small>Version 0.8.0</small></footer></aside>
 <main><header><div><p class="eyebrow">PRIVATE NEURAL AUDIO</p><h1 id="heading">Live converter</h1></div><div class="top"><button id="resetProcessing">Reset processing</button><button id="theme">Theme</button><span class="pill" id="gpu">On device</span></div></header>
 <div class="auth"><label><input type="checkbox" id="consent"> I own or have permission to use the voices and recordings in this session.</label></div>
 <section id="live" class="page active">
@@ -12,7 +12,7 @@
    <div class="choose">
     <label>Voice
      <select id="starterVoice">
-      <optgroup label="English presets">
+      <optgroup label="Original English presets">
       <option value="en_m">Male · VCTK p226</option>
       <option value="en_f">Female · VCTK p231</option>
       </optgroup>
@@ -27,6 +27,12 @@
       <option value="cpu">RVC · WASM CPU</option>
      </select>
     </label>
+    <label id="precisionLabel">Model quality
+     <select id="precision">
+      <option value="compact">Compact · INT8</option>
+      <option value="studio">Studio · FP32</option>
+     </select>
+    </label>
     <label id="accelerationLabel">Acceleration
      <select id="acceleration">
       <option value="auto">Auto · test speed</option>
@@ -38,8 +44,28 @@
     <button id="addProfile" aria-expanded="false" aria-controls="profileForm">+ Add my voice</button></div>
     <button id="cancelDownload" disabled>Cancel</button>
    </div>
+   <details id="browseVoices">
+    <summary>Browse &amp; hear <span id="voiceCount"></span> English voices</summary>
+    <div class="filters">
+     <label>Voice type<select id="genderFilter"><option value="">All voices</option><option>Female</option><option>Male</option><option>Unspecified</option></select></label>
+     <label>Accent or collection<select id="accentFilter"><option value="">All collections</option></select></label>
+     <label>English voice · <span id="matchedCount"></span><select id="voiceMatch"></select></label>
+     <div class="buttons"><button id="hearMatch">Hear sample</button><button id="useMatch">Use voice</button></div>
+    </div>
+    <audio controls id="samplePlayer" hidden></audio>
+    <p class="hint">Hear sample loads the voice and converts the same short phrase locally. Accents describe the reference recordings. Your pronunciation may carry through.</p>
+   </details>
    <div id="profileForm" hidden>
-    <p class="hint">Choose 1–5 recordings of the same speaker. Aim for 5–10 seconds of clear speech without music. Fast live looks at the first minute of each file and uses up to 8 seconds in total.</p>
+    <p class="hint">Choose 1–5 recordings of the same speaker. For a detailed profile, start with 20–45 seconds of clear, varied speech. Avoid music and overlapping voices. We analyze the first minute of each file.</p>
+    <div class="profileOptions">
+     <label>Reference analysis<select id="analysisDepth">
+      <option value="1">Quick · up to 8 seconds</option>
+      <option value="3" selected>Detailed · up to 24 seconds</option>
+      <option value="6">Thorough · up to 48 seconds</option>
+     </select></label>
+     <label>Starting profile<select id="refine"><option value="">New voice</option></select></label>
+    </div>
+    <p class="hint">Longer analysis compares independent passages and skips outliers. Refining a saved voice creates a new copy. Live speed stays the same.</p>
     <div class="profileFields">
      <label>Recordings · WAV, MP3, WebM or other browser audio<input id="referenceAudio" type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.webm,.flac,.ogg"></label>
      <label>Voice name<input id="profileName" maxlength="64" placeholder="My voice"></label>
@@ -61,19 +87,20 @@
    <p id="activeVoice">No model loaded</p>
    <div class="controls">
     <label>Microphone<select id="mic"><option value="">Default device</option></select></label>
-    <label id="speedLabel">Processing
+    <label id="speedLabel">Processing ceiling
      <select id="quality">
       <option value="auto">Auto · adapt to device</option>
       <option value="1">Fastest · 1 step</option>
       <option value="2">Balanced · 2 steps</option>
       <option value="3">Quality · 3 steps</option>
+      <option value="4">Ultra · 4 steps</option>
      </select>
     </label>
     <label id="bufferLabel">Playback buffer
      <select id="buffer">
       <option value=".19">Short · less delay</option>
-      <option value=".23" selected>Balanced</option>
-      <option value=".45">Smooth · fewer gaps</option>
+      <option value=".23">Balanced</option>
+      <option value=".45" selected>Smooth · fewer gaps</option>
      </select>
     </label>
     <label class="rvcOnly" hidden>RVC block size<select id="chunk"><option value=".24">240 ms</option><option value=".4" selected>400 ms</option><option value=".8">800 ms</option><option value="1.6">1.6 s</option></select></label>
@@ -82,9 +109,10 @@
    </div>
    <div class="row">
     <div class="buttons"><button id="startLive" class="primary">Start live conversion</button><button id="stopLive" disabled>Stop</button></div>
+    <label class="inline" title="Request audio without browser noise suppression, gain control or echo cancellation. Use headphones."><input type="checkbox" id="rawMic"> Raw mic · headphones only</label>
     <label class="inline"><input id="monitor" type="checkbox" checked> Hear my converted voice</label>
    </div>
-   <p class="hint">Use headphones to avoid feedback. The converted audio plays in this tab. It won’t replace your system microphone.</p>
+   <p class="hint">Use headphones. Fast live reduces steps under load to protect words. Stop finishes queued speech. Audio plays in this tab only.</p>
    <div class="wavegrid">
     <div><label>MICROPHONE <span id="inputLevel"></span></label><canvas id="inputWave"></canvas></div>
     <div><label>CONVERTED OUTPUT <span id="outputLevel"></span></label><canvas id="outputWave"></canvas></div>
@@ -117,8 +145,8 @@
  <div class="buttons"><button id="newProfile">+ Add my voice</button><label>Restore Fast live backup<input type="file" id="profileBackup" accept=".json"></label><button id="restoreProfile">Import profile</button></div>
 </article>
 <article class="panel"><h2>Saved RVC adaptations</h2><p>Custom tail profiles contain actual adapted weights and optimizer state. A matching frozen generator and encoder are required; these are not standalone standard RVC .pth models.</p><label>Import exported voice JSON<input id="importVoiceFile" type="file" accept=".json"></label><button id="importVoice">Import voice</button><div id="voicesList" class="list"></div></article></section>
-<section id="file" class="page"><article class="panel"><h2>Convert audio files</h2><p>Uses the same local model as the live engine. Long audio is processed in overlapping windows.</p><input id="convertFiles" type="file" accept="audio/*" multiple><label>Pitch shift<input id="fileShift" type="number" min="-12" max="12" value="0"></label><button id="convert" class="primary">Convert locally</button><button id="cancelConvert" disabled>Cancel after block</button><pre id="convertStatus">Ready when compatible models are loaded</pre><audio id="convertedAudio" controls></audio><div id="outputList" class="list"></div></article></section>
+<section id="file" class="page"><article class="panel"><h2>Convert audio files</h2><p>Uses the same local model as the live engine. Long audio is processed in overlapping windows.</p><input id="convertFiles" type="file" accept="audio/*" multiple><label>File quality<select id="fileSteps"><option value="0">Follow live setting · Auto uses 2 steps</option><option value="1">Fastest · 1 step</option><option value="2">Balanced · 2 steps</option><option value="3">Quality · 3 steps</option><option value="4">Ultra · 4 steps</option></select></label><label>Pitch shift<input id="fileShift" type="number" min="-12" max="12" value="0"></label><button id="convert" class="primary">Convert locally</button><button id="cancelConvert" disabled>Cancel after block</button><pre id="convertStatus">Ready when compatible models are loaded</pre><audio id="convertedAudio" controls></audio><div id="outputList" class="list"></div></article></section>
 <section id="models" class="page"><article class="panel"><h2>Model components</h2><div class="notice"><strong>Local RVC PTH → ONNX converter</strong><p>For authorized RVC v2 pitch-enabled inference checkpoints. No Python, uploads or paid converter. <a href="https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/M/p226/Mp226.pth">English male PTH</a> · <a href="https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/F/p231/Fp231.pth">English female PTH</a> · <a href="https://github.com/visgotti/rvc-onnx-web">Converter source (MIT)</a></p><label>Local PTH<input id="pthFile" type="file" accept=".pth"></label><div class="row"><button id="convertPth">Convert locally</button><button id="pthSave" disabled>Export ONNX</button><button id="pthLoad" disabled>Load converted voice</button></div><label>Already exported an ONNX? Select it here<input id="singleOnnx" type="file" accept=".onnx"></label><p>ContentVec is downloaded/reused automatically. Select the original model sample rate below if the file does not contain it.</p><div class="row"><button id="onnxLoad" class="primary">Load ONNX for voice test</button><button id="onnxTrain">Prepare ONNX / last converted model for training</button></div><pre id="pthStatus">Ready</pre></div><div class="notice"><strong>Built-in pretrained voices</strong><p>Select an English voice on Live converter, then prepare its RVC model here. Experimental final-layer training needs WebGPU and the larger RVC download. Fast live uses separate models.</p><button id="prepareStarter">Prepare selected English RVC for training</button><button id="activeTrain">Prepare currently loaded voice for training</button><pre id="trainModelStatus">No preparation running</pre></div><p>Manually import your authorized browser-ready checkpoints. Models are stored locally, with SHA-256 fingerprints. See How It Works for the exact contract.</p><div class="controls"><label>RVC version<select id="version"><option>v2</option><option>v1</option></select></label><label>Sample rate<select id="rate"><option value="40000">40 kHz</option><option value="32000">32 kHz</option><option value="48000">48 kHz</option></select></label><label>Speaker ID<input type="number" id="speaker" min="0" value="0"></label><label>Fixed model frames (0 = dynamic)<input type="number" id="fixedFrames" min="0" max="1024" value="0"></label><label>Generator execution<select id="backend"><option value="webgpu">WebGPU request (experimental)</option><option value="wasm">Hybrid: WebGPU encoder / WASM generator</option><option value="cpu">WASM CPU · unsplit generator</option></select></label></div><div class="modelrows"><label>ContentVec (source or audio input)<input type="file" id="encoder" accept=".onnx"></label><label>RVC generator ONNX or split body ONNX<input type="file" id="generator" accept=".onnx"></label><label>Final-layer manifest (optional: browser can split compatible generator)<input type="file" id="tail" accept=".json"></label><label>Optional RMVPE waveform-to-F0 ONNX<input type="file" id="pitchModel" accept=".onnx"></label></div><p>Without RMVPE, pitch is local normalized autocorrelation, not neural pitch extraction.</p><div class="row"><button id="saveModels" class="primary">Import and load</button><button id="splitImport">Import and split for training</button><button id="loadModels">Load cached models</button><button id="deleteModels">Remove models</button></div><pre id="modelStatus">No session loaded</pre></article></section>
 <section id="performance" class="page"><div class="grid"><article class="panel span"><h2>Device diagnostics</h2><button id="checkGpu" class="primary">Run actual WebGPU compute test</button><button id="persist">Request persistent storage</button><pre id="deviceStats">Not tested</pre><p id="offline">Offline cache not verified.</p></article><article class="panel span"><h2>Activity log</h2><pre id="log"></pre></article></div></section>
-<section id="help" class="page"><article class="panel"><h2>Live voices</h2><p>Choose Add my voice and select recordings to create a Fast live profile on this device. The optional <a href="https://huggingface.co/kiarina/MeanVC2-ONNX/tree/2db97430c6e315a819daa30e255e14615205a3d1/speaker">WavLM speaker encoder</a> (Microsoft UniSpeech, kiarina ONNX export, CC BY-SA 3.0) runs only during creation. With Auto acceleration the app compares WebGPU and CPU synthesis during warmup and keeps the faster working option. The top badge shows the active engine.</p><p>Fast live runs 16 kHz MeanVC2 with a shared set of quantized ONNX graphs and two English VCTK profiles. The first load downloads about 74 MB of model data. Auto starts with one step and increases quality if your device has headroom. Select Smooth to absorb occasional stalls at the cost of extra delay. Fastest uses one step. The display shows processing time per block. Capture and playback buffering add delay.</p><p>You can record the converted output with monitoring off. Use headphones while monitoring. Open File converter to replay or save live recordings. For pitch shift, your own ONNX model or experimental final-layer training, choose RVC. RVC requires more memory and may be slower than real time.</p><p><a href="https://github.com/tbenitz/MegaTTS-Voice-Cloning/blob/main/docs/presets.md">Model and dataset credits</a></p><h2>RVC workflow</h2><ol><li>Authorized source recordings are preserved and segmented locally.</li><li>ContentVec extracts 256-dimensional v1 or 768-dimensional v2 content frames; pitch estimation supplies coarse and continuous F0.</li><li>Frozen RVC VITS/NSF generator synthesizes hidden features or audio using the supplied pretrained weights.</li><li>For training, a split graph exposes the final Conv1d activation. WGSL computes the waveform, log-energy loss, exact gradients and Adam updates. Only the pretrained last convolution is updated.</li><li>Checkpoints persist weights and optimizer moments after every step. Validation uses held-out segments.</li><li>Reuse the trained final layer with the same frozen base to convert unseen speech. Listen critically; envelope matching does not guarantee speaker similarity.</li></ol><h3>Required model files</h3><p>Use authorized <a href="https://github.com/RVC-Project/Retrieval-based-Voice-Conversion">RVC</a> ONNX exports with phone, pitch, pitchf, ds and rnd inputs (optional phone_lengths); ContentVec source [1,1,samples] and 256/768-feature output. For training, a developer runs the repository's <a href="https://github.com/tbenitz/MegaTTS-Voice-Cloning/blob/main/tools/split_rvc.py">split_rvc.py</a> on a compatible generator, then imports body.onnx and tail.json. No Python runs on your Chromebook. Use the built-in pinned pretrained model downloads on the Live converter page; manual imports are optional. RVC uses the Ampixa ContentVec runtime and Nekochu’s English VCTK checkpoints.</p><p>WebGPU generator support varies by graph. Provider selection alone is not proof of every operator running on GPU. WASM CPU uses the unsplit model for conversion. GPU final-layer training is separate. Browser cannot create a system-wide virtual microphone on ChromeOS. Audio export and Web Audio playback stay local.</p><p><a href="https://github.com/tbenitz/MegaTTS-Voice-Cloning/blob/main/docs/architecture.md">Technical status and verification gates</a></p></article></section>
+<section id="help" class="page"><article class="panel"><h2>Live voices</h2><p>Choose Add my voice and select recordings to create a Fast live profile on this device. Detailed and Thorough combine consistent passages with the speaker encoder. Use Refine in Voice library to add examples to a saved voice. No model weights change. The optional <a href="https://huggingface.co/kiarina/MeanVC2-ONNX/tree/2db97430c6e315a819daa30e255e14615205a3d1/speaker">WavLM speaker encoder</a> (Microsoft UniSpeech, kiarina ONNX export, CC BY-SA 3.0) runs only during creation. With Auto acceleration the app compares WebGPU and CPU synthesis during warmup and keeps the faster working option. The top badge shows the active engine.</p><p>Fast live runs 16 kHz MeanVC2 with a shared set of quantized ONNX graphs and English voices from VCTK and LibriSpeech. Compact downloads about 74 MB of model data. Studio uses 184 MB with full-precision models and may need more processing time. Auto starts with one step and increases quality if your device has headroom. Select Smooth to absorb occasional stalls at the cost of extra delay. Fastest uses one step. The display shows processing time per block. Capture and playback buffering add delay.</p><p>You can record the converted output with monitoring off. Use headphones while monitoring. Open File converter to replay or save live recordings. For pitch shift, your own ONNX model or experimental final-layer training, choose RVC. RVC requires more memory and may be slower than real time.</p><p><a href="https://github.com/tbenitz/MegaTTS-Voice-Cloning/blob/main/docs/presets.md">Model and dataset credits</a></p><h2>RVC workflow</h2><ol><li>Authorized source recordings are preserved and segmented locally.</li><li>ContentVec extracts 256-dimensional v1 or 768-dimensional v2 content frames; pitch estimation supplies coarse and continuous F0.</li><li>Frozen RVC VITS/NSF generator synthesizes hidden features or audio using the supplied pretrained weights.</li><li>For training, a split graph exposes the final Conv1d activation. WGSL computes the waveform, log-energy loss, exact gradients and Adam updates. Only the pretrained last convolution is updated.</li><li>Checkpoints persist weights and optimizer moments after every step. Validation uses held-out segments.</li><li>Reuse the trained final layer with the same frozen base to convert unseen speech. Listen critically; envelope matching does not guarantee speaker similarity.</li></ol><h3>Required model files</h3><p>Use authorized <a href="https://github.com/RVC-Project/Retrieval-based-Voice-Conversion">RVC</a> ONNX exports with phone, pitch, pitchf, ds and rnd inputs (optional phone_lengths); ContentVec source [1,1,samples] and 256/768-feature output. For training, a developer runs the repository's <a href="https://github.com/tbenitz/MegaTTS-Voice-Cloning/blob/main/tools/split_rvc.py">split_rvc.py</a> on a compatible generator, then imports body.onnx and tail.json. No Python runs on your Chromebook. Use the built-in pinned pretrained model downloads on the Live converter page; manual imports are optional. RVC uses the Ampixa ContentVec runtime and Nekochu’s English VCTK checkpoints.</p><p>WebGPU generator support varies by graph. Provider selection alone is not proof of every operator running on GPU. WASM CPU uses the unsplit model for conversion. GPU final-layer training is separate. Browser cannot create a system-wide virtual microphone on ChromeOS. Audio export and Web Audio playback stay local.</p><p><a href="https://github.com/tbenitz/MegaTTS-Voice-Cloning/blob/main/docs/architecture.md">Technical status and verification gates</a></p></article></section>
 </main></div><div id="toast" role="status"></div><script type="module" src="src/main.js"></script></body></html>

@@ -3,6 +3,7 @@
 import {speakerAsset as asset} from './stream-assets.js';
 import {downloadAsset} from './model-assets.js';
 import {get,put} from './store.js';
+import {combine} from './profiles.js';
 import {hash} from './dsp.js';
 
 const update=status=>postMessage({status});
@@ -28,7 +29,7 @@ async function load(file){
   catch{return {blob:file,cached:false};}
 }
 
-self.onmessage=async({data:{pcm,file}})=>{
+self.onmessage=async({data:{parts,file,anchor}})=>{
   try{
     const {blob,cached}=await load(file);
     update('Opening speaker model on this device…');
@@ -36,8 +37,16 @@ self.onmessage=async({data:{pcm,file}})=>{
     ort.env.wasm.numThreads=1;
     ort.env.wasm.wasmPaths=new URL('../runtime/',import.meta.url).href;
     const session=await ort.InferenceSession.create(new Uint8Array(await blob.arrayBuffer()),{executionProviders:['wasm']});
-    update('Learning the voice from '+(pcm.length/16000).toFixed(1)+' seconds of audio…');
-    const {embedding}=await session.run({wav:new ort.Tensor('float32',pcm,[1,pcm.length])});
-    postMessage({embedding:Array.from(embedding.data),cached});
+    const vectors=[];
+    for(const [i,pcm] of parts.entries()){
+      update('Analyzing passage '+(i+1)+' of '+parts.length+' · '+(pcm.length/16000).toFixed(1)+' seconds…');
+      const wav=new ort.Tensor('float32',pcm,[1,pcm.length]);
+      const {embedding}=await session.run({wav});
+      vectors.push(Array.from(embedding.data));
+      embedding.dispose();wav.dispose();
+    }
+    const {embedding,accepted}=combine(vectors,anchor);
+    const seconds=accepted.reduce((s,i)=>s+parts[i].length/16000,0);
+    postMessage({embedding,cached,seconds,used:accepted.length,total:parts.length});
   }catch(e){postMessage({error:e.message||String(e)});}
 };

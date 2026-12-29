@@ -33,3 +33,19 @@ test('production WASM graphs run continuously for both English profiles',async()
     }
   }finally{await model.dispose();}
 });
+
+test('Studio loads full precision graphs and runs four synthesis steps',async()=>{
+  const {studioGraphs}=await import('../dist/src/stream-assets.js');
+  const {catalog}=await import('../dist/src/catalog.js');
+  const pack={},model=new StreamModel();
+  for(const [name,[file]] of Object.entries(studioGraphs))
+    pack[name]=new Blob([await readFile('dist/models/stream/'+file)]);
+  try{
+    await model.init({graphs:pack,embedding:catalog.p294.embedding});
+    const speech=Float32Array.from({length:2*BLOCK},(_,i)=>.20*Math.sin(i*Math.PI/60));
+    const clip=await model.convert(speech,{steps:4});
+    assert.equal(clip.pcm.length,speech.length);
+    assert.ok(clip.outputStats.peak>.001&&clip.outputStats.peak<=1);
+    await assert.rejects(model.convert(speech,{steps:5}),/Invalid flow/);
+  }finally{await model.dispose();}
+});

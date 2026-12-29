@@ -2,10 +2,10 @@
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {source,graphs} from '../src/stream-assets.js';
+import {source,graphs,studioGraphs} from '../src/stream-assets.js';
 const dir='dist/models/stream/';
 await mkdir(dir,{recursive:true});
-for(const [file,size,digest] of [...Object.values(graphs),...['NOTICE','licenses/Apache-2.0.txt','licenses/MIT-Vocos.txt'].map(file=>[file])]){
+for(const [file,size,digest] of [...new Set([...Object.values(graphs),...Object.values(studioGraphs)]),...['NOTICE','licenses/Apache-2.0.txt','licenses/MIT-Vocos.txt'].map(file=>[file])]){
   const path=dir+file;
   if(process.env.STREAM_CACHE){
     await mkdir(dir+'licenses',{recursive:true});

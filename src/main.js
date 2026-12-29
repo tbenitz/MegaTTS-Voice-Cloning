@@ -1,8 +1,9 @@
 import {Encoder} from './prefetch.js';
+import {catalog,matches} from './catalog.js';
 import {presets} from './english-presets.js';
 import {PROFILE_PREFIX,profile,readProfile,fromFiles,extract} from './profiles.js';
-import {graphs,loadStreamPack,speakerAsset} from './stream-assets.js';
-import {LiveQueue,LivePipeline} from './live.js';
+import {graphs,studioGraphs,loadStreamPack,speakerAsset} from './stream-assets.js';
+import {LiveQueue,LivePipeline,LiveTake,outputSample} from './live.js';
 import {decode,analyze,segments,normalize,resample,wav,hash,concat} from './dsp.js';
 import {get,put,keys,del} from './store.js';
 import {createTail,validateTail} from './gpu-tail.js';
@@ -69,7 +70,11 @@ function showProfileForm(recording){
  $('referenceAudio').focus();
 }
 on('addProfile',()=>profileForm($('profileForm').hidden));
-on('newProfile',()=>showProfileForm());
+on('newProfile',()=>{showProfileForm();$('refine').value='';});
+$('refine').onchange=()=>{
+ const base=profiles.get(val('refine'));
+ if(base)$('profileName').value=base.name.slice(0,54)+' · refined';
+};
 $('referenceAudio').onchange=()=>{
  const f=$('referenceAudio').files[0];
  if(f&&!val('profileName').trim())$('profileName').value=f.name.replace(/\.[^.]+$/,'').slice(0,64);
@@ -83,14 +88,18 @@ async function useProfile(id){
  await loadStarter();
 }
 function renderProfiles(){
+ const base=val('refine');
+ $('refine').replaceChildren(new Option('New voice',''));
  const selected=val('starterVoice'),group=$('myVoices'),list=$('profileList');
  group.replaceChildren();list.replaceChildren();
  group.hidden=!profiles.size;
  if(!profiles.size)list.textContent='No Fast live profiles yet.';
  for(const [id,v] of profiles){
   group.append(new Option(v.name,id));
-  item(list,v.name,'Fast live · '+date(v.created),[
+  $('refine').append(new Option(v.name,id));
+  item(list,v.name,'Fast live · '+(v.analysis?v.analysis+' · ':'')+date(v.created),[
    ['Use voice',()=>useProfile(id)],
+   ['Refine',()=>{showProfileForm();$('refine').value=id;$('refine').onchange();}],
    ['Export',()=>download(new Blob([JSON.stringify(readProfile(v))],{type:'application/json'}),v.name.replace(/[^a-z0-9_-]/gi,'_')+'.fast.json')],
    ['Rename',async()=>{
     idle();
@@ -112,14 +121,15 @@ function renderProfiles(){
    }]
   ]);
  }
- $('starterVoice').value=profiles.has(selected)||presets[selected]?selected:'en_m';
+ $('refine').value=profiles.has(base)?base:'';
+ $('starterVoice').value=profiles.has(selected)||catalog[selected]?selected:'en_m';
 }
 async function refreshProfiles(){
  for(const id of await keys('settings')){
   if(!id.startsWith(PROFILE_PREFIX))continue;
   try{
    const v=await get('settings',id);
-   profiles.set(id,{...readProfile(v),id,created:v.created});
+   profiles.set(id,{...readProfile(v),id,created:v.created,analysis:v.analysis});
   }catch(e){log('Skipped unreadable profile. '+e.message);}
  }
  renderProfiles();
@@ -145,13 +155,14 @@ on('createProfile',async()=>{
  const files=[...$('referenceAudio').files],name=val('profileName').trim()||'My voice';
  if(!files.length)throw Error('Select your voice recordings first.');
  const {signal}=profileJob=new AbortController();
- const fields=['referenceAudio','profileName','speakerFile','startLive'];
+ const anchor=profiles.get(val('refine'))?.embedding;
+ const fields=['analysisDepth','refine','referenceAudio','profileName','speakerFile','startLive'];
  lockPicker(true);setQuick(false);$('cancelProfile').hidden=false;
  for(const id of fields)$(id).disabled=true;
- let saved,cached;
+ let saved,cached,summary;
  try{
   profileStatus('Checking recordings…');
-  const pcm=await fromFiles(files,signal);
+  const parts=await fromFiles(files,signal,num('analysisDepth'));
   signal.throwIfAborted();
   // Avoid keeping two inference workers alive alongside WavLM on small devices.
   if(worker){
@@ -159,11 +170,13 @@ on('createProfile',async()=>{
    $('activeVoice').textContent='Creating a Fast live profile…';
    starterStatus('Your previous voice can be reloaded from the voice picker.');
   }
-  const result=await extract(pcm,$('speakerFile').files[0],signal,profileStatus);
+  const result=await extract(parts,$('speakerFile').files[0],signal,profileStatus,anchor);
   signal.throwIfAborted();auth();
   cached=result.cached;
   $('cancelProfile').hidden=true;
-  saved=await saveProfile(profile(name,result.embedding));
+  summary=result.used+' of '+result.total+' passages · '+result.seconds.toFixed(1)+' s'+(anchor?' · refined':'');
+  saved=await saveProfile({...profile(name,result.embedding),analysis:summary});
+  $('refine').value='';
   $('referenceAudio').value=$('profileName').value=$('speakerFile').value='';
   profileStatus('');$('manualModel').open=false;
  }catch(e){
@@ -174,8 +187,61 @@ on('createProfile',async()=>{
   profileJob=null;lockPicker(false);setQuick(!!loaded);$('cancelProfile').hidden=true;
   for(const id of fields)$(id).disabled=false;
  }
- msg(name+' saved to Voice library.'+(cached?'':' Storage was low. Creating another voice will require a model download.'));
+ msg(name+' saved · '+summary+'.'+(cached?'':' Storage was low. Creating another voice will require a model download.'));
  if(!signal.aborted)await useProfile(saved);
+});
+
+// Keep RVC limited to the two verified generators. Extra Fast live targets
+// share the same model weights and require only one vector per voice.
+const groups=[...new Set(Object.values(catalog).map(v=>v.group))].sort();
+for(const group of groups){
+ const opt=document.createElement('optgroup');
+ opt.label=group;opt.className='liveTargets';
+ for(const [key,v] of matches('',group)){
+  if(!presets[key])opt.append(new Option(v.name,key));
+ }
+ $('starterVoice').append(opt);
+ $('accentFilter').append(new Option(group,group));
+}
+$('voiceCount').textContent=Object.keys(catalog).length;
+function filterCatalog(){
+ const chosen=val('starterVoice');
+ const selected=matches(val('genderFilter'),val('accentFilter'));
+ const select=$('voiceMatch');
+ select.replaceChildren(...selected.map(([id,v])=>new Option(v.name,id)));
+ if(selected.some(([id])=>id===chosen))select.value=chosen;
+ if(!selected.length)select.append(new Option('No matching voices',''));
+ $('matchedCount').textContent=selected.length+' found';
+}
+$('genderFilter').onchange=$('accentFilter').onchange=filterCatalog;
+filterCatalog();
+async function chooseMatch(){
+ const id=val('voiceMatch');
+ if(!id)throw Error('Select a matching voice.');
+ if(loaded?.backend==='stream'&&loaded.selection===id&&!pickerChanged)return;
+ auth();idle();
+ $('starterVoice').value=id;
+ $('starterBackend').value='stream';
+ changePicker();
+ await loadStarter();
+}
+on('useMatch',async()=>{await chooseMatch();$('browseVoices').open=false;});
+on('hearMatch',async()=>{
+ auth();idle();
+ $('samplePlayer').pause();
+ await chooseMatch();
+ ready();idle();converting=true;lockPicker(true);setQuick(false);
+ try{
+  const {sample}=await import('./sample.js');
+  starterStatus('Rendering sample · '+loaded.source+'…');
+  const {pcm}=await decode(sample);
+  const r=await convertChunk(pcm,0);
+  play('samplePlayer',wav(r.pcm,r.rate));
+  $('samplePlayer').hidden=false;
+  starterStatus('Ready · '+loaded.source+'.');
+  await $('samplePlayer').play().catch(()=>msg('Press play to hear the sample.'));
+ }catch(e){starterStatus('Sample failed. '+e.message);throw e;}
+ finally{converting=false;lockPicker(false);setQuick(!!loaded);}
 });
 
 let frontEnd=null, pickerChanged=false, opening=null, quickSession=null, closing=false;
@@ -183,10 +249,14 @@ let streamProvider='WASM SIMD';
 const engineName=b=>({stream:'MeanVC2 · '+streamProvider,webgpu:'RVC · WebGPU requested',wasm:'RVC · hybrid requested',cpu:'RVC · WASM CPU'}[b]);
 function engineControls(backend){
  const fast=backend==='stream';
+ $('fileSteps').closest('label').hidden=$('precisionLabel').hidden=$('browseVoices').hidden=!fast;
+ for(const opt of document.querySelectorAll('.liveTargets'))opt.hidden=opt.disabled=!fast;
+ $('myVoices').hidden=!fast||!profiles.size;
+ if(!fast&&!presets[val('starterVoice')])$('starterVoice').value='en_m';
  $('accelerationLabel').hidden=$('speedLabel').hidden=$('bufferLabel').hidden=!fast;
  document.querySelectorAll('.rvcOnly').forEach(x=>x.hidden=fast);
  $('fileShift').closest('label').hidden=fast;
- $('engineNote').textContent=fast?'160 ms blocks · 74 MB shared by all voices. Auto compares WebGPU and CPU during setup.':'RVC uses about 300 MB of model downloads. Choose Fast live if audio breaks up or WebGPU is unavailable.';
+ $('engineNote').textContent=fast?(val('precision')==='studio'?'Studio · 184 MB total · higher precision, heavier on your device.':'Compact · 74 MB · recommended for live speech on Chromebooks.'):'RVC uses about 300 MB of model downloads. Choose Fast live if audio breaks up or WebGPU is unavailable.';
 }
 function changePicker(){
  pickerChanged=true;
@@ -195,23 +265,23 @@ function changePicker(){
  starterStatus('Start live or load the selected voice to apply these settings.');
 }
 $('starterBackend').onchange=()=>{
- if(val('starterBackend')!=='stream'&&profiles.has(val('starterVoice')))$('starterVoice').value='en_m';
+ if(val('starterBackend')!=='stream'&&!presets[val('starterVoice')])$('starterVoice').value='en_m';
  changePicker();
 };
 $('starterVoice').onchange=()=>{
- if(profiles.has(val('starterVoice')))$('starterBackend').value='stream';
+ if(!presets[val('starterVoice')])$('starterBackend').value='stream';
  changePicker();
 };
-$('acceleration').onchange=changePicker;
+$('precision').onchange=$('acceleration').onchange=changePicker;
 engineControls(val('starterBackend'));
 function lockPicker(value){
- for(const id of ['starterBackend','starterVoice','downloadStarter','prepareStarter','acceleration','createProfile','addProfile'])$(id).disabled=value;
+ for(const id of ['precision','accentFilter','genderFilter','voiceMatch','hearMatch','useMatch','starterBackend','starterVoice','downloadStarter','prepareStarter','acceleration','createProfile','addProfile'])$(id).disabled=value;
 }
 async function initModel(m,checkpoint=null){
  idle();auth();
  if(m.tail&&m.tail.bodySHA256!==m.generatorHash)throw Error('Split manifest SHA-256 does not match frozen graph');
  const fast=m.backend==='stream';
- if(worker&&(loaded?.backend==='stream')!==fast)endWorker();
+ if(worker&&((loaded?.backend==='stream')!==fast||(fast&&loaded.precision!==m.precision)))endWorker();
  initializing=true;loaded=null;setQuick(false);
  $('activeVoice').textContent='Loading voice…';
  $('modelStatus').textContent='Initializing local inference sessions…';
@@ -236,10 +306,10 @@ async function initModel(m,checkpoint=null){
   $('activeVoice').textContent=(checkpoint?'Adapted RVC · ':'')+(m.source||m.config.version)+' · '+m.config.sampleRate+' Hz';
   if(fast)streamProvider=status.provider;
   $('gpu').textContent=engineName(m.backend);
-  if(presets[m.selection]||profiles.has(m.selection))$('starterVoice').value=m.selection;
+  if(catalog[m.selection]||profiles.has(m.selection))$('starterVoice').value=m.selection;
   $('starterBackend').value=m.backend;
   engineControls(m.backend);setQuick(true);
-  if(fast&&status.acceleration)$('engineNote').textContent='160 ms blocks · '+status.acceleration;
+  if(fast&&status.acceleration)$('engineNote').textContent=(m.precision==='studio'?'Studio FP32':'Compact INT8')+' · 160 ms blocks · '+status.acceleration;
   $('latency').textContent='—';$('inputLevel').textContent=$('outputLevel').textContent='';
   $('liveMetrics').textContent='Start to measure processing time, playback buffer and dropped blocks.';
   canvasDraw('inputWave',[]);canvasDraw('outputWave',[]);
@@ -275,9 +345,9 @@ function selectModel(m){$('version').value=m.config.version;$('rate').value=m.co
 async function loadStarter(split=false){
  auth();await beforeModelChange();if(downloadController)throw Error('Download active');
  const selection=val('starterVoice'),backend=split?'webgpu':val('starterBackend');
- const voice=profiles.get(selection)??presets[selection];
+ const voice=profiles.get(selection)??catalog[selection];
  if(!voice)throw Error('Select an available voice first.');
- if(backend!=='stream'&&!presets[selection])throw Error('Custom voices use Fast live. Choose an English preset for RVC training.');
+ if(backend!=='stream'&&!presets[selection])throw Error('That voice uses Fast live. Choose p226 or p231 for RVC training.');
  const {name:source,embedding}=voice;
  const {signal}=downloadController=new AbortController();
  lockPicker(true);setQuick(false);$('cancelDownload').disabled=false;converting=true;
@@ -301,8 +371,9 @@ async function loadStarter(split=false){
   let m;
   if(backend==='stream'){
    starterStatus('Opening the shared live voice models…');
-   const graphs=loaded?.backend==='stream'?loaded.graphs:await loadStreamPack(load);
-   m={backend,graphs,selection,source,embedding,acceleration:val('acceleration'),config:{sampleRate:16000}};
+   const precision=val('precision');
+   const graphs=loaded?.backend==='stream'&&loaded.precision===precision?loaded.graphs:await loadStreamPack(load,precision);
+   m={backend,graphs,precision,selection,source,embedding,acceleration:val('acceleration'),config:{sampleRate:16000}};
   }else{
    if(backend!=='cpu'&&!(await navigator.gpu?.requestAdapter()))throw Error('No WebGPU adapter. Choose Fast live for local conversion.');
    starterStatus('Checking verified English RVC model…');
@@ -357,7 +428,8 @@ on('prepareStarter',()=>loadStarter(true));
 on('cancelDownload',()=>downloadController?.abort());
 function microphone(){
  const id=val('mic');
- return navigator.mediaDevices.getUserMedia({audio:{channelCount:1,...(id?{deviceId:{exact:id}}:{})}});
+ const raw=$('rawMic').checked?{noiseSuppression:false,autoGainControl:false,echoCancellation:false}:{};
+ return navigator.mediaDevices.getUserMedia({audio:{channelCount:1,...raw,...(id?{deviceId:{exact:id}}:{})}});
 }
 async function preview(blob){
  ready();idle();converting=true;setQuick(false);
@@ -454,7 +526,7 @@ async function convertChunk(pcm,shift,options={}){
  return rpc('convert',{pcm,options:{shift,index:retrieval?index:null,retrieval,steps:num('quality')||2,...options}},[pcm.buffer]);
 }
 async function refreshOutputs(){const root=$('outputList');root.replaceChildren();for(const id of await keys('outputs')){const r=await get('outputs',id);item(root,r.name,date(r.created),[['Play',()=>play('convertedAudio',r.blob)],['WAV',()=>download(r.blob,r.name+'.wav')],['Delete',async()=>{await del('outputs',id);await refreshOutputs();}]]);}}
-on('convert',async()=>{ready();idle();const files=[...$('convertFiles').files];if(!files.length)throw Error('Choose source audio');converting=true;stopConvert=false;$('convert').disabled=true;$('cancelConvert').disabled=false;try{for(const f of files){const a=await decode(f),parts=[];let totalMs=0;const hop=loaded.backend==='stream'?96000:32000,pad=3200;let rate=loaded.config.sampleRate;for(let i=0;i<a.pcm.length&&!stopConvert;i+=hop){const start=Math.max(0,i-pad),end=Math.min(a.pcm.length,i+hop+pad),r=await convertChunk(a.pcm.slice(start,end),num('fileShift'));rate=r.rate;const trim=Math.round((i-start)*rate/16000),count=Math.min(r.pcm.length-trim,Math.round(Math.min(hop,a.pcm.length-i)*rate/16000));if(count<=0)throw Error('Invalid generated duration');const part=r.pcm.slice(trim,trim+count);const fade=Math.min(Math.round(rate*.005),part.length>>1);for(let j=0;j<fade;j++){part[j]*=j/fade;part[part.length-j-1]*=j/fade;}parts.push(part);totalMs+=r.ms;$('convertStatus').textContent=`${f.name}: ${Math.min(100,100*(i+hop)/a.pcm.length).toFixed(0)}% • ${totalMs.toFixed(0)} ms inference`;}if(stopConvert)break;const pcm=concat(parts),blob=wav(pcm,rate);await put('outputs',{id:uid(),name:f.name.replace(/\.[^.]+$/,'')+' converted',blob,created:Date.now()});play('convertedAudio',blob);await refreshOutputs();msg('Converted '+f.name+' locally.');}}finally{converting=false;$('convert').disabled=false;$('cancelConvert').disabled=true;}});
+on('convert',async()=>{ready();idle();const files=[...$('convertFiles').files],steps=num('fileSteps')||num('quality')||2;if(!files.length)throw Error('Choose source audio');converting=true;stopConvert=false;$('convert').disabled=true;$('cancelConvert').disabled=false;try{for(const f of files){const a=await decode(f),parts=[];let totalMs=0;const hop=loaded.backend==='stream'?96000:32000,pad=3200;let rate=loaded.config.sampleRate;for(let i=0;i<a.pcm.length&&!stopConvert;i+=hop){const start=Math.max(0,i-pad),end=Math.min(a.pcm.length,i+hop+pad),r=await convertChunk(a.pcm.slice(start,end),num('fileShift'),{steps});rate=r.rate;const trim=Math.round((i-start)*rate/16000),count=Math.min(r.pcm.length-trim,Math.round(Math.min(hop,a.pcm.length-i)*rate/16000));if(count<=0)throw Error('Invalid generated duration');const part=r.pcm.slice(trim,trim+count);const fade=Math.min(Math.round(rate*.005),part.length>>1);for(let j=0;j<fade;j++){part[j]*=j/fade;part[part.length-j-1]*=j/fade;}parts.push(part);totalMs+=r.ms;$('convertStatus').textContent=`${f.name}: ${Math.min(100,100*(i+hop)/a.pcm.length).toFixed(0)}% • ${totalMs.toFixed(0)} ms inference`;}if(stopConvert)break;const pcm=concat(parts),blob=wav(pcm,rate);await put('outputs',{id:uid(),name:f.name.replace(/\.[^.]+$/,'')+' converted',blob,created:Date.now()});play('convertedAudio',blob);await refreshOutputs();msg('Converted '+f.name+' locally.');}}finally{converting=false;$('convert').disabled=false;$('cancelConvert').disabled=true;}});
 on('cancelConvert',()=>stopConvert=true);
 async function listMics(){
  try{
@@ -472,7 +544,7 @@ function liveState(text,mode=''){
 function lockLive(active){
  $('startLive').disabled=active;
  $('stopLive').disabled=!active;
- $('mic').disabled=$('chunk').disabled=$('quality').disabled=$('buffer').disabled=active;
+ $('rawMic').disabled=$('mic').disabled=$('chunk').disabled=$('quality').disabled=$('buffer').disabled=active;
  lockPicker(active);setQuick(!active&&!!loaded);
 }
 function level(rms){return rms<.00001?'quiet':Math.round(20*Math.log10(rms))+' dBFS';}
@@ -482,13 +554,15 @@ function showMetrics(s){
  const {rtf,elapsed,input,outputRms,steps,blocks,silence}=result;
  const lag=Math.round((s.metrics.queued||0)*1000/s.ctx.sampleRate);
  const dropped=s.queue.dropped+(s.metrics.dropped||0);
+ const waiting=s.queue.pending.length+(s.ahead?1:0);
  $('inputLevel').textContent=level(input);$('outputLevel').textContent=level(outputRms);
  $('latency').textContent=Math.round(elapsed)+' ms per '+Math.round(1000*s.pipeline.config.seconds)+' ms block';
  $('liveMetrics').textContent=[
    'Block load '+Math.round(rtf*100)+'%',s.pipeline.fast?steps+(steps===1?' step':' steps'):Math.round(result.encoderMs)+' ms encoder · '+Math.round(result.synthesisMs)+' ms generator',
-   lag+' ms buffered',dropped+' dropped', (s.metrics.underruns||0)+(s.metrics.underruns===1?' playback gap':' playback gaps')
+   lag+' ms buffered',waiting+' waiting',dropped+' dropped', (s.metrics.underruns||0)+(s.metrics.underruns===1?' playback gap':' playback gaps')
  ].join(' · ');
- if(blocks<3)liveState('Filling playback buffer…');
+ if(s.draining)liveState(s.overload?'Device overloaded · finishing captured speech…':'Finishing last words…');
+ else if(blocks<3)liveState('Filling playback buffer…');
  else if(rtf>1)liveState(s.pipeline.fast?(steps===1?'Falling behind · close busy tabs or use a recorded test':'Falling behind · use Fastest'):'Falling behind · try Fast live','bad');
  else if(silence)liveState('Listening · check mic if speaking');
  else liveState($('monitor').checked?'Live':'Live · monitor muted','good');
@@ -512,10 +586,20 @@ async function pump(s){
    s.ahead=null;
    if(!item||live!==s)break;
    prepareNext(s);
-   const result=await s.pipeline.process(item);
+   if(s.rendered>=s.endSample)continue;
+   const result=await s.pipeline.process(item,s.queue.pending.length+(s.ahead?1:0));
    if(live!==s)return;
    s.result=result;
-   const output=result.output;
+   if(s.pipeline.fast){
+    const done=s.take?.append(result.converted,s.rendered);
+    s.rendered+=result.converted.length;
+    if(done)finishTake(s);
+   }
+   let output=result.output;
+   if(s.rendered>s.endSample){
+    const padding=Math.round((s.rendered-s.endSample)*s.ctx.sampleRate/16000);
+    output=output.subarray(0,Math.max(0,output.length-padding));
+   }
    canvasDraw('outputWave',output);
    s.node.port.postMessage({type:'audio',pcm:output},[output.buffer]);
    showMetrics(s);
@@ -528,10 +612,10 @@ async function pump(s){
    $('liveMetrics').textContent=e.message;
    msg('Live conversion failed. '+e.message);
   }
- }finally{s.processing=null;}
+ }finally{s.processing=null;flushPlayback(s);}
 }
 on('startLive',async()=>{
- auth();idle();
+ auth();idle();$('samplePlayer').pause();
  if(!loaded||pickerChanged){
   $('startLive').disabled=true;
   try{await loadStarter();}finally{$('startLive').disabled=false;}
@@ -556,18 +640,34 @@ on('startLive',async()=>{
   const pipeline=new LivePipeline(loaded,ctx.sampleRate,num('chunk'),val('quality'),
     (pcm,options)=>convertChunk(pcm,num('shift'),options));
   if(pipeline.fast)pipeline.config.bufferSeconds=num('buffer');
-  const s={stream,ctx,node,gain,dest,source,pipeline,encoder:pipeline.fast?frontEnd:null,queue:new LiveQueue(pipeline.fast?3:1),metrics:{},record:null};
+  const s={stream,ctx,node,gain,dest,source,pipeline,encoder:pipeline.fast?frontEnd:null,queue:new LiveQueue(pipeline.fast?24:1,pipeline.fast),metrics:{},record:null,rendered:0};
   node.port.onmessage=({data:m})=>{
    if(live!==s)return;
+   if(m.type==='mark'){
+    if(m.action==='finish')s.endSample=outputSample(m.frame,ctx.sampleRate);
+    if(m.action==='start')s.take=new LiveTake(m.frame,ctx.sampleRate);
+    else if(s.take){
+     s.take.stop(m.frame);
+     if(s.rendered>=s.take.end)finishTake(s);
+    }
+    return;
+   }
+   if(m.type==='captureEnd'){s.captureEnd=true;flushPlayback(s);return;}
+   if(m.type==='drained'){
+    // Let the final render quantum reach the destination before closing.
+    setTimeout(()=>{if(live===s)stopLive();},Math.ceil(35+1000*(ctx.outputLatency||0)));
+    return;
+   }
    if(m.type==='metrics'){s.metrics=m;showMetrics(s);return;}
    if(m.type!=='chunk')return;
    canvasDraw('inputWave',m.pcm);
-   s.queue.push(m.pcm);
+   const full=s.queue.push(m.pcm);
+   if(full&&s.pipeline.fast&&!s.draining)finishLive(s,true);
    if(!s.processing)s.processing=pump(s);else prepareNext(s);
   };
-  node.port.postMessage({type:'config',...pipeline.config});
+  node.port.postMessage({type:'config',...pipeline.config,preserve:pipeline.fast});
   source.connect(node);node.connect(gain);gain.connect(ctx.destination);node.connect(dest);
-  stream.getAudioTracks()[0].onended=()=>{if(live===s)stopLive();};
+  stream.getAudioTracks()[0].onended=()=>{if(live===s)finishLive(s);};
   live=s;opening=null;
   liveState('Listening…');
   $('liveRec').disabled=false;
@@ -586,11 +686,32 @@ on('startLive',async()=>{
   }
  }
 });
+function flushPlayback(s){
+ if(live!==s||!s.captureEnd||s.processing||s.ahead||s.queue.pending.length||s.flushing)return;
+ s.flushing=true;
+ s.node.port.postMessage({type:'flush'});
+}
+function finishLive(s,overload=false){
+ if(!s?.pipeline.fast)return stopLive();
+ if(s.draining)return;
+ s.draining=true;s.overload=overload;
+ $('liveRec').disabled=$('liveRecStop').disabled=true;
+ $('stopLive').textContent='Stop now';
+ liveState(overload?'Device overloaded · finishing captured speech…':'Finishing last words…');
+ s.node.port.postMessage({type:'finish'});
+ s.stream.getTracks().forEach(t=>t.stop());
+ s.timeout=setTimeout(()=>{
+  if(live===s){stopLive();msg('Device stalled. The last words may be incomplete. Try the Compact model.');}
+ },20000);
+}
 async function stopLive(){
  opening=null;
  const s=live;
  if(!s){if(!closing)lockLive(false);liveState('Stopped');return;}
  live=null;
+ clearTimeout(s.timeout);
+ $('stopLive').textContent='Stop';
+ if(s.take)finishTake(s);
  if(s.record&&s.record.state!=='inactive')s.record.stop();
  s.node.port.onmessage=null;s.source.disconnect();s.node.disconnect();s.gain.disconnect();
  s.stream.getTracks().forEach(t=>t.stop());
@@ -608,36 +729,60 @@ async function stopLive(){
  await closed;
  closing=false;
  lockLive(false);liveState('Stopped');
+ if(s.overload)msg('Capture stopped to preserve queued speech. Try Compact and Fastest, or use File converter.');
  if(!loaded){
   pickerChanged=true;
   $('activeVoice').textContent='Stopped · Start live reloads cached models';
   starterStatus('Select Start live to reopen the cached voice.');
  }
 }
-on('stopLive',stopLive);
+on('stopLive',()=>live?.draining?stopLive():finishLive(live));
 $('monitor').onchange=()=>{if(live)live.gain.gain.value=$('monitor').checked?1:0;};
+async function saveTake(blob){
+ play('liveAudio',blob);
+ await put('outputs',{id:uid(),name:'Live conversion '+date(Date.now()),blob,created:Date.now()});
+ await refreshOutputs();
+}
+async function finishTake(s){
+ const take=s.take;s.take=null;
+ try{
+  const pcm=take.finish();
+  if(!pcm.length)throw Error('No converted audio ready. Wait for speech before stopping.');
+  await saveTake(wav(pcm,16000));
+ }catch(e){msg(e.message);}
+ finally{if(live===s&&!s.draining){$('liveRec').disabled=false;$('liveRecStop').disabled=true;}}
+}
 on('liveRec',()=>{
  if(!live)throw Error('Start conversion');
+ if(live.pipeline.fast){
+  live.node.port.postMessage({type:'mark',action:'start'});
+  $('liveRec').disabled=true;$('liveRecStop').disabled=false;
+  return;
+ }
  const s=live,mr=new MediaRecorder(s.dest.stream),chunks=[],rate=loaded.config.sampleRate;
  mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
  mr.onstop=async()=>{
   try{
    if(!chunks.length)throw Error('Recording was empty. Wait for audio before stopping.');
    const blob=new Blob(chunks,{type:mr.mimeType}),a=await decode(blob,rate),b=wav(a.pcm,a.rate);
-   play('liveAudio',b);
-   await put('outputs',{id:uid(),name:'Live conversion '+date(Date.now()),blob:b,created:Date.now()});
-   await refreshOutputs();
+   await saveTake(b);
   }catch(e){msg(e.message);}
   finally{if(live===s){$('liveRec').disabled=false;$('liveRecStop').disabled=true;}}
  };
  s.record=mr;mr.start(1000);
  $('liveRec').disabled=true;$('liveRecStop').disabled=false;
 });
-on('liveRecStop',()=>{if(live?.record?.state==='recording')live.record.stop();});
+on('liveRecStop',()=>{
+ if(live?.pipeline.fast){
+  $('liveRecStop').disabled=true;
+  live.node.port.postMessage({type:'mark',action:'stop'});
+ }else if(live?.record?.state==='recording')live.record.stop();
+});
 on('checkGpu',async()=>{if(!navigator.gpu)throw Error('WebGPU unavailable');const adapter=await navigator.gpu.requestAdapter();if(!adapter)throw Error('No WebGPU adapter');const t={format:'resonance-rvc-tail-v1',rvcVersion:'v2',sampleRate:40000,channels:1,kernel:1,weights:[.2,0]};const tail=await createTail(t);try{const a=new Float32Array(400).fill(.5),y=new Float32Array(400).fill(.3),before=await tail.run(a,400,y,0,true);await tail.run(a,400,y,.001);const after=await tail.run(a,400,y,0,true),s=await tail.checkpoint();const passed=Math.abs(before.audio[0]-Math.tanh(.1))<1e-5&&after.loss<before.loss&&s.step===1&&s.weights[0]!==.2;$('gpu').textContent=passed?'GPU kernel test passed':'GPU kernel test failed';$('deviceStats').textContent=pretty({gpuKernelTest:passed,adapter:adapter.info?.description||adapter.info?.architecture||'Not disclosed',fp16:adapter.features.has('shader-f16'),maxBufferSize:adapter.limits.maxBufferSize,maxStorageBufferBindingSize:adapter.limits.maxStorageBufferBindingSize,threads:navigator.hardwareConcurrency,storage:await navigator.storage.estimate(),opfs:!!navigator.storage.getDirectory,lossBefore:before.loss,lossAfter:after.loss,steps:s.step,note:'Synthetic numerical kernel test only, not pretrained RVC voice validation'});}finally{tail.dispose();}});
 on('persist',async()=>msg(await navigator.storage.persist()?'Persistent storage granted':'Persistence not granted by browser'));
-async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v9'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
+async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v10'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
  const fast=Object.values(graphs).every(([, ,digest])=>saved.has('asset:'+digest));
+ const studio=Object.values(studioGraphs).every(([, ,digest])=>saved.has('asset:'+digest));
  const rvc=!!(await get('models','active'));
- $('offline').textContent=`Cached application assets ${n}/${items.length}. Fast live ${fast?'cached':'not yet cached'}. Speaker encoder ${saved.has('asset:'+speakerAsset.sha256)?'cached':'optional'}. RVC ${rvc?'cached':'not yet cached'}.`;}catch(e){$('offline').textContent='Offline cache unavailable: '+e.message;}}
+ $('offline').textContent=`Cached application assets ${n}/${items.length}. Compact ${fast?'cached':'not yet cached'}. Studio ${studio?'cached':'not yet cached'}. Speaker encoder ${saved.has('asset:'+speakerAsset.sha256)?'cached':'optional'}. RVC ${rvc?'cached':'not yet cached'}.`;}catch(e){$('offline').textContent='Offline cache unavailable: '+e.message;}}
 refreshProfiles().catch(e=>log(e.message));refreshDataset().catch(e=>log(e.message));refreshVoices().catch(e=>log(e.message));refreshOutputs().catch(e=>log(e.message));listMics();checkOffline();

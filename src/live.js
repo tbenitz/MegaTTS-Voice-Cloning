@@ -1,22 +1,24 @@
 import {resample,concat} from './dsp.js';
-import {BLOCK} from './stream-model.js';
+import {BLOCK,START_PAD} from './stream-model.js';
 
-// Keep speech in order across workers. Queue brief stalls and skip stale
-// blocks only on sustained overload. Signal every discontinuity to the model.
+// Fast live keeps speech in order and stops intake at a bounded high-water
+// mark. Legacy RVC can opt into discarding stale blocks on overload.
 export class LiveQueue {
-  constructor(capacity=2){
+  constructor(capacity=2,preserve=false){
+    this.preserve=preserve;
     this.capacity=capacity;
     this.pending=[];
     this.dropped=0;
     this.reset=true;
   }
   push(pcm){
-    if(this.pending.length>=this.capacity){
+    if(!this.preserve&&this.pending.length>=this.capacity){
       this.pending.shift();
       this.dropped++;
       this.reset=true;
     }
     this.pending.push(pcm);
+    return this.pending.length>=this.capacity;
   }
   next(){
     if(!this.pending.length)return null;
@@ -40,7 +42,9 @@ export class LivePipeline {
     this.fast=model.backend==='stream';
     this.config=liveConfig(model,seconds);
     this.rate=rate;this.run=run;this.auto=quality==='auto';
-    this.steps=this.auto?1:Number(quality);
+    this.ceiling=this.auto?3:Number(quality);
+    this.steps=this.auto?1:this.ceiling;
+    this.headroom=0;
     this.history=[];
     this.context=new Float32Array(this.config.context);
     this.blocks=0;this.inputBlocks=0;this.silentOut=0;
@@ -55,7 +59,10 @@ export class LivePipeline {
     const encoded=await encoder.encode(audio,reset);
     return {pcm:audio,reset,encoded,encoderMs:performance.now()-started};
   }
-  async process({pcm,reset,encoded,encoderMs=0}){
+  async process({pcm,reset,encoded,encoderMs=0},waiting=0){
+    // Shed compute first, including on a manually selected quality ceiling.
+    if(this.fast&&waiting>=2){this.steps=1;this.headroom=0;}
+    const used=this.steps;
     const start=performance.now();
     const current=encoded?pcm:resample(pcm,this.rate,16000);
     const expected=Math.round(this.config.seconds*16000);
@@ -83,17 +90,43 @@ export class LivePipeline {
     if(this.history.length>12)this.history.shift();
     const rtf=this.history.reduce((sum,n)=>sum+n,0)/(1000*this.config.seconds*this.history.length);
     this.blocks++;
-    if(this.fast&&this.auto){
-      // Start cheaply. Raise quality once only on devices with headroom, so
-      // background load cannot cause oscillation between the two modes.
-      if(this.blocks===12&&rtf<.48&&!reset)this.steps=2;
-      if(this.steps===2&&rtf>.82)this.steps=1;
+    if(this.fast){
+      if(rtf>.86||waiting>=2){
+        this.steps=Math.max(1,this.steps-1);
+        this.headroom=0;
+      }else if(!reset&&waiting===0&&rtf<.57&&this.steps<this.ceiling){
+        if(++this.headroom>=12){this.steps++;this.headroom=0;}
+      }else this.headroom=0;
     }
     if(r.inputStats.rms>.001)this.inputBlocks++;
     if(r.outputStats.peak>.0001){this.inputBlocks=0;this.silentOut=0;}
     else if(this.inputBlocks)this.silentOut++;
     if(this.silentOut>12&&this.inputBlocks>6)throw Error('Speech detected but the converted signal is silent. Stop and reload the voice.');
-    return {output,elapsed:elapsed+encoderMs,rtf,steps:this.steps,blocks:this.blocks,encoderMs:r.encoderMs+encoderMs,
+    return {output,converted:span,elapsed:elapsed+encoderMs,rtf,steps:used,blocks:this.blocks,encoderMs:r.encoderMs+encoderMs,
       synthesisMs:r.synthesisMs,input:r.inputStats.rms,outputRms:r.outputStats.rms,silence:r.silence};
+  }
+}
+
+// Recording boundaries use the microphone clock. Store converted PCM before
+// playback, so a speaker underrun never becomes a hole in the saved take.
+export const outputSample=(frame,rate)=>START_PAD+Math.round(frame*16000/rate);
+export class LiveTake {
+  constructor(start,rate){
+    this.rate=rate;
+    this.start=this.at(start);
+    this.end=Infinity;
+    this.parts=[];
+  }
+  at(frame){return outputSample(frame,this.rate);}
+  stop(frame){this.end=Math.min(this.end,this.at(frame));}
+  append(pcm,offset){
+    const lo=Math.max(0,this.start-offset);
+    const hi=Math.min(pcm.length,this.end-offset);
+    if(hi>lo)this.parts.push(pcm.slice(lo,hi));
+    return offset+pcm.length>=this.end;
+  }
+  finish(){
+    const all=concat(this.parts);
+    return all.subarray(0,Math.max(0,this.end-this.start));
   }
 }

@@ -12,6 +12,7 @@ function weights(model){
   }
   function linear(index,cols){
     const key='onnx::MatMul_'+index;
+    if(tensors.has(key))return fp(key); // FP32 export
     const t=tensors.get(key+'_quantized');
     const zero=tensors.get(key+'_zero_point'),scale=fp(key+'_scale');
     if(t?.dataType!==3||zero?.int32Data.length!==cols||zero.int32Data.some(x=>x!==0)||scale.length!==cols)

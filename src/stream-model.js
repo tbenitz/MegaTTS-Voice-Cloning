@@ -5,7 +5,7 @@ import {concat} from './dsp.js';
 import {signalStats} from './rvc.js';
 
 export const BLOCK = 2560; // 160 ms at 16 kHz
-const START_PAD = 720; // 19 x 10 ms steps + 15 ms analysis overlap - 160 ms
+export const START_PAD = 720; // 19 x 10 ms steps + 15 ms analysis overlap - 160 ms
 const WIDTH = 256;
 const keys = Array.from({length:8},(_,i)=>(i%2?'v':'k')+'_cache'+(i>>1));
 const zeros = n=>new Float32Array(n);
@@ -203,7 +203,7 @@ export class StreamModel {
     const start=performance.now();
     if(!stream||reset)this.reset();
     if(stream&&audio.length!==BLOCK)throw Error('Expected a 160 ms live block');
-    if(![1,2,3].includes(steps))throw Error('Invalid flow step count');
+    if(![1,2,3,4].includes(steps))throw Error('Invalid flow step count');
     const inputStats=signalStats(audio);
     const silence=inputStats.peak<0.0005;
     let encoderMs=0,pcm;
@@ -224,6 +224,12 @@ export class StreamModel {
         parts.push(result.pcm);encoderMs+=result.encoderMs;
       }
       pcm=concat(parts).slice(START_PAD,START_PAD+audio.length);
+    }
+    // Smooth just the loudest peaks before WAV quantization or playback.
+    for(let i=0;i<pcm.length;i++){
+      const magnitude=Math.abs(pcm[i]);
+      if(magnitude>.90&&Number.isFinite(magnitude))
+        pcm[i]=Math.sign(pcm[i])*(.90+.09*Math.tanh((magnitude-.90)/.09));
     }
     const outputStats=signalStats(pcm);
     if(!pcm.length||(!stream&&inputStats.rms>.001&&outputStats.peak<1e-5))

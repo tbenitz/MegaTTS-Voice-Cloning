@@ -4,7 +4,8 @@ class ResonanceStream extends AudioWorkletProcessor {
     super();
     this.buffer=new Float32Array(Math.ceil(sampleRate*2));
     this.used=0;
-    this.chunk=0;
+    this.chunk=this.captured=0;
+    this.finishing=false;
     this.queue=[];
     this.offset=this.queued=this.prebuffer=0;
     this.playing=false;
@@ -14,9 +15,26 @@ class ResonanceStream extends AudioWorkletProcessor {
         this.chunk=Math.min(this.buffer.length,Math.max(128,Math.round(sampleRate*m.seconds)));
         this.used=0;
         this.prebuffer=Math.ceil(sampleRate*m.bufferSeconds)||0;
+        this.preserve=m.preserve;
         this.limit=Math.max(3*this.chunk,Math.ceil(.8*sampleRate));
+      }else if(m.type==='mark'){
+        this.port.postMessage({type:'mark',action:m.action,frame:this.captured});
+      }else if(m.type==='finish'&&this.chunk){
+        this.port.postMessage({type:'mark',action:'finish',frame:this.captured});
+        // Return the unfinished mic block followed by enough context for
+        // analysis padding, flow lookahead and the vocoder crossfade.
+        if(this.used){
+          const pcm=new Float32Array(this.chunk);
+          pcm.set(this.buffer.subarray(0,this.used));
+          this.port.postMessage({type:'chunk',pcm},[pcm.buffer]);
+        }
+        for(let i=0;i<2;i++)this.port.postMessage({type:'chunk',pcm:new Float32Array(this.chunk)});
+        this.used=this.chunk=0;
+        this.port.postMessage({type:'captureEnd'});
+      }else if(m.type==='flush'){
+        this.finishing=this.playing=true;
       }else if(m.type==='audio'&&m.pcm.length){
-        while(this.queue.length&&this.queued+m.pcm.length>this.limit){
+        while(!this.preserve&&this.queue.length&&this.queued+m.pcm.length>this.limit){
           this.queued-=this.queue.shift().length-this.offset;
           this.offset=0;
           this.dropped++;
@@ -35,6 +53,7 @@ class ResonanceStream extends AudioWorkletProcessor {
     const input=inputs[0]?.[0],out=outputs[0]?.[0];
     if(!out)return true;
     if(input&&this.chunk){
+      this.captured+=input.length;
       let offset=0;
       while(offset<input.length){
         const n=Math.min(this.chunk-this.used,input.length-offset);
@@ -56,7 +75,14 @@ class ResonanceStream extends AudioWorkletProcessor {
         i+=n;this.offset+=n;this.queued-=n;
         if(this.offset===a.length){this.queue.shift();this.offset=0;}
       }
-      if(i<out.length){this.gaps++;this.playing=false;}
+      if(this.finishing&&!this.queued){
+        this.finishing=this.playing=false;
+        this.port.postMessage({type:'drained'});
+      }else if(i<out.length){
+        this.gaps++;this.playing=false;
+        // Recover from scheduling jitter without resuming on a tiny packet.
+        if(this.preserve)this.prebuffer=Math.min(.6*sampleRate,this.prebuffer+.08*sampleRate);
+      }
     }
     if(++this.callbacks%64===0)this.port.postMessage({
       type:'metrics',queued:this.queued,underruns:this.gaps,dropped:this.dropped,playing:this.playing

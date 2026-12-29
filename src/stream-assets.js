@@ -7,10 +7,16 @@ export const graphs = {
   dit:['dit.int8.onnx',13849138,'52ac682ed1790b196333d1dbf99fa2806b6c52076c85e438c9dede968572675a'],
   vocos:['vocos.int8.onnx',12998461,'a0dbd4c83708f6e787ceebf1c1b0833398dbdea6af770887d27b19119bba2e16']
 };
-export async function loadStreamPack(load){
+export const studioGraphs={
+  ...graphs,
+  asr:['asr.onnx',75781489,'27b03b3c64ef89d7d0b60e686b62f84ee5ef4f9ca943d1fab6def306721e33d9'],
+  dit:['dit.onnx',53572968,'6e56208ad1de532ffac9c0fc622049049908096dabb1b9816e9ded45a505dce3'],
+  vocos:['vocos.onnx',36489112,'f5f08602215204d1da27df5f74939084f0a9f7709fa1a1c976e330fa0391c95d']
+};
+export async function loadStreamPack(load,precision='compact'){
   const pack={};
   let i=0;
-  for(const [key,[file,bytes,sha256]] of Object.entries(graphs)){
+  for(const [key,[file,bytes,sha256]] of Object.entries(precision==='studio'?studioGraphs:graphs)){
     const asset={url:new URL('../models/stream/'+file,import.meta.url).href,bytes,sha256};
     const status='Live model '+(++i)+' of 5';
     try {pack[key]=await load(status,asset);}

@@ -40,3 +40,14 @@ summary{cursor:pointer}
 #voices .panel+.panel{margin-top:16px}
 @media(max-width:1130px){.choose,.profileFields{grid-template-columns:1fr 1fr}}
 @media(max-width:620px){.choose,.profileFields{grid-template-columns:minmax(0,1fr)}}
+#browseVoices{margin:6px 0;font-size:13px}
+#browseVoices[open]{border-bottom:1px solid var(--line);padding:6px 0}
+#browseVoices summary{width:fit-content}
+#samplePlayer{margin:6px 0;max-width:380px;height:36px}
+.filters,.profileOptions{display:grid;align-items:end;gap:10px;margin:8px 0}
+.filters{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1.75fr) auto}
+.profileOptions{grid-template-columns:repeat(2,minmax(0,1fr))}
+.filters .buttons{padding-bottom:4px}
+@media(min-width:1131px){.choose{grid-template-columns:minmax(0,1.5fr) minmax(175px,1.25fr) minmax(125px,.95fr) minmax(125px,1fr) auto}}
+@media(max-width:1130px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.filters,.profileOptions{grid-template-columns:minmax(0,1fr)}}

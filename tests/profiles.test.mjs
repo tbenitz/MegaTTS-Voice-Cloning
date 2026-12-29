@@ -42,3 +42,27 @@ test('Fast live backup preserves the exact vector but cannot choose storage keys
    assert.throws(()=>readProfile({...v,embedding}),/Invalid/);
  assert.throws(()=>profile('  ',presets.en_f.embedding));
 });
+
+test('detailed and thorough analysis draw independent sections from a long reference',async()=>{
+ const {passages}=await import('../src/profiles.js');
+ const long=phrase(tone(48));
+ assert.equal(passages([long],1)[0].length,8*16000);
+ assert.equal(passages([long],3).length,3);
+ assert.equal(passages([long],6).length,6);
+ assert.equal(passages([phrase(tone(1)),phrase(tone(1))],3)[0].length,2*16000);
+});
+
+test('a consistent voice outweighs an outlier and refinement preserves original profile',async()=>{
+ const {combine}=await import('../src/profiles.js');
+ const base=presets.en_m.embedding, other=presets.en_f.embedding;
+ const copy=[...base];
+ const variant=base.map((x,i)=>x+.01*Math.sin(i));
+ const result=combine([base,other,variant]);
+ assert.deepEqual(result.accepted,[0,2]);
+ assert.ok(result.embedding.every(Number.isFinite));
+ assert.throws(()=>combine([base,other]),/too different/);
+ assert.throws(()=>combine([other],base),/too different/);
+ const updated=combine([variant],base);
+ assert.notDeepEqual(updated.embedding,base);
+ assert.deepEqual(base,copy);
+});

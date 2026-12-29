@@ -74,7 +74,68 @@ export function reference(clips){
   return pcm;
 }
 
-export async function fromFiles(files,signal){
+// Choose multiple non-overlapping passages, favoring a different recording
+// each round. Keep encoder calls bounded on memory-constrained devices.
+export function passages(clips,limit){
+  if(![1,3,6].includes(limit))throw Error('Unknown reference analysis mode.');
+  if(limit===1)return [reference(clips)];
+  const candidates=clips.map(clip=>{
+    const {start,end}=clip;
+    const count=Math.max(1,Math.ceil((end-start)*WINDOW/BUDGET));
+    const parts=[];
+    for(let i=0;i<count;i++){
+      const lo=start+Math.floor((end-start)*i/count);
+      const hi=start+Math.floor((end-start)*(i+1)/count);
+      const piece=best({...clip,start:lo,end:hi},BUDGET/WINDOW);
+      if(piece.score>=100)parts.push(piece);
+    }
+    return parts.sort((a,b)=>b.score-a.score);
+  });
+  const chosen=[];
+  for(let round=0;round<limit&&chosen.length<limit;round++){
+    const options=candidates.map(row=>row[round]).filter(Boolean).sort((a,b)=>b.score-a.score);
+    for(const option of options.slice(0,limit-chosen.length))chosen.push(reference([phrase(option.pcm)]));
+  }
+  // Several short clips can add up to one valid reference.
+  if(!chosen.length)return [reference(clips)];
+  return chosen;
+}
+
+function dot(a,b){
+  let value=0;
+  for(let i=0;i<a.length;i++)value+=a[i]*b[i];
+  return value;
+}
+function cosine(a,b){return dot(a,b)/Math.sqrt(dot(a,a)*dot(b,b));}
+
+// Aggregate only consistent samples. Cosine is a heuristic for rejecting
+// outliers, never a verification of speaker identity. Keep the original norm.
+export function combine(vectors,anchor=null){
+  if(!vectors.length)throw Error('No speaker samples.');
+  for(const v of vectors)profile('sample',v);
+  const support=v=>vectors.reduce((s,x)=>s+cosine(v,x),0);
+  const center=anchor??vectors.reduce((best,v)=>support(v)>support(best)?v:best);
+  const accepted=[];
+  for(let i=0;i<vectors.length;i++){
+    if(cosine(center,vectors[i])>=.45)accepted.push(i);
+  }
+  if(!accepted.length||(!anchor&&vectors.length>1&&accepted.length<=vectors.length/2))
+    throw Error('The passages sound too different. Try cleaner recordings of one speaker without music.');
+  const inputs=accepted.map(i=>vectors[i]);
+  if(anchor)inputs.push(anchor);
+  if(inputs.length===1)return {embedding:inputs[0],accepted};
+  const sum=new Array(256).fill(0);
+  let norm=0;
+  for(const v of inputs){
+    const length=Math.sqrt(dot(v,v));
+    norm+=length;
+    for(let i=0;i<256;i++)sum[i]+=v[i]/length;
+  }
+  const gain=norm/(inputs.length*Math.sqrt(dot(sum,sum)));
+  return {embedding:sum.map(x=>x*gain),accepted};
+}
+
+export async function fromFiles(files,signal,limit=1){
   if(!files.length||files.length>5)throw Error('Choose one to five recordings of the same speaker.');
   const clips=[];
   for(const f of files){
@@ -92,10 +153,10 @@ export async function fromFiles(files,signal){
     }
     clips.push(phrase(samples));
   }
-  return reference(clips);
+  return passages(clips,limit);
 }
 
-export function extract(pcm,file,signal,update){
+export function extract(parts,file,signal,update,anchor){
   signal.throwIfAborted();
   const worker=new Worker(new URL('./speaker-worker.js',import.meta.url),{type:'module'});
   let cancel;
@@ -108,7 +169,7 @@ export function extract(pcm,file,signal,update){
       else if(data.error)reject(Error(data.error));
       else resolve(data);
     };
-    worker.postMessage({pcm,file},[pcm.buffer]);
+    worker.postMessage({parts,file,anchor},parts.map(p=>p.buffer));
   }).finally(()=>{
     signal.removeEventListener('abort',cancel);
     worker.terminate();

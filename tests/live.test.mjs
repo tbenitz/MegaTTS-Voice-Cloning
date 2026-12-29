@@ -92,3 +92,63 @@ test('the parallel front end resamples once and carries the discontinuity and fe
   const result=await pipe.process(item);
   assert.equal(result.output.length,11520);assert.ok(Math.abs(result.output[300]-.3)<1e-5);
 });
+
+test('speech-preserving queue reports sustained overload without discarding any word',()=>{
+  const q=new LiveQueue(24,true);
+  for(let i=0;i<27;i++)assert.equal(q.push(i),i>=23);
+  for(let i=0;i<27;i++)assert.deepEqual(q.next(),{pcm:i,reset:i===0});
+  assert.equal(q.dropped,0);
+});
+
+test('worklet preserves a burst, pads the last consonant and drains below prebuffer',()=>{
+  const {w,send,tick}=worklet(),events=[];
+  w.port.postMessage=m=>events.push(m);
+  send({type:'config',seconds:.16,bufferSeconds:.45,preserve:true});
+  for(let i=0;i<61;i++)tick();
+  send({type:'finish'});
+  const chunks=events.filter(e=>e.type==='chunk');
+  assert.equal(chunks.length,4);
+  assert.equal(chunks[1].pcm[127],.25);
+  assert.equal(chunks[1].pcm[128],0);
+  assert.equal(events.find(e=>e.type==='mark').frame,61*128);
+  assert.ok(chunks.slice(-2).every(({pcm})=>pcm.every(x=>x===0)));
+  assert.equal(events.at(-1).type,'captureEnd');
+  for(let i=1;i<=10;i++)send({type:'audio',pcm:new Float32Array(4800).fill(i)});
+  assert.equal(w.dropped,0);assert.equal(w.queued,48000);
+  assert.equal(tick()[0],1);
+  for(let i=0;i<374;i++)tick();
+  send({type:'audio',pcm:new Float32Array(128).fill(.375)});
+  send({type:'flush'});
+  assert.equal(tick()[0],.375);
+  assert.equal(events.at(-1).type,'drained');
+  assert.equal(w.gaps,0);
+});
+
+test('recording uses microphone frame boundaries and retains late neural output',async()=>{
+  const {LiveTake}=await import('../src/live.js');
+  const take=new LiveTake(4800,48000);
+  assert.equal(take.append(new Float32Array(1600).fill(.125),0),false);
+  take.stop(14400);
+  assert.equal(take.append(new Float32Array(1920).fill(.25),1600),false);
+  assert.equal(take.append(new Float32Array(3840).fill(.5),3520),true);
+  const y=take.finish();
+  assert.equal(y.length,3200);
+  assert.equal(y[0],.25);
+  assert.equal(y[1199],.25);
+  assert.equal(y[1200],.5);
+  assert.equal(y.at(-1),.5);
+});
+
+test('Ultra sheds work on backlog and can recover when the queue clears',async()=>{
+  const steps=[];
+  const pipeline=new LivePipeline({backend:'stream'},16000,.16,'4',async(pcm,opts)=>{
+    steps.push(opts.steps);
+    return {pcm,rate:16000,encoderMs:0,inputStats:{rms:.1},outputStats:{rms:.1,peak:.4}};
+  });
+  const pcm=new Float32Array(2560);
+  await pipeline.process({pcm,reset:true});
+  await pipeline.process({pcm},3);
+  for(let i=0;i<40;i++)await pipeline.process({pcm});
+  assert.deepEqual(steps.slice(0,2),[4,1]);
+  assert.equal(steps.at(-1),4);
+});
