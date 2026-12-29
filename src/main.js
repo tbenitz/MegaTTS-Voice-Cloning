@@ -1,7 +1,11 @@
+import {Encoder} from './prefetch.js';
+import {presets} from './english-presets.js';
+import {graphs,loadStreamPack} from './stream-assets.js';
+import {LiveQueue,LivePipeline} from './live.js';
 import {decode,analyze,segments,normalize,resample,wav,hash,concat} from './dsp.js';
 import {get,put,keys,del} from './store.js';
 import {createTail,validateTail} from './gpu-tail.js';
-import {MODEL_PACK,EXTRA_VOICES,downloadAsset,splitOnnx,promoteFp16,inspectGenerator,getVerifiedEnglish} from './model-assets.js';
+import {MODEL_PACK,downloadAsset,splitOnnx,promoteFp16,inspectGenerator,getVerifiedEnglish} from './model-assets.js';
 import {convertPth} from './pth-convert.js';
 const $=id=>document.getElementById(id),val=id=>$(id).value,num=id=>Number(val(id));
 const pretty=o=>JSON.stringify(o,null,2),date=t=>new Date(t).toLocaleString(),uid=()=>crypto.randomUUID();
@@ -11,11 +15,11 @@ function log(s){$('log').textContent=(new Date().toLocaleTimeString()+' '+s+'\n'
 let toastTimer;function msg(s){$('toast').textContent=s;$('toast').classList.add('show');log(s);clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),7000);}
 function auth(){if(!$('consent').checked)throw Error('Confirm authorization first');}
 function ready(){auth();if(!loaded||initializing)throw Error('Load a pretrained voice on the Live converter page');}
-function idle(){const task=training?'training':live?'live microphone conversion':quickRecording?'quick recording':initializing?'model initialization':converting?'audio/model processing':null;if(task)throw Error('Active: '+task+'. Use Stop / reset processing at the top of the page.');}
-async function beforeModelChange(){if(live)await stopLive();idle();}
+function idle(){const task=closing?'stopping audio':opening?'opening microphone':training?'training':live?'live microphone conversion':quickRecording?'quick recording':initializing?'model initialization':converting?'audio/model processing':null;if(task)throw Error('Active: '+task+'. Use Reset processing at the top of the page.');}
+async function beforeModelChange(){if(live||opening)await stopLive();idle();}
 function on(id,fn){$(id).onclick=async()=>{try{await fn();}catch(e){msg(String(e.message??e));}};}
-function endWorker(reason='Processing canceled'){const w=worker;worker=null;w?.terminate();for(const p of pending.values())p.reject(Error(reason));pending.clear();loaded=null;setQuick(false);$('activeVoice').textContent='Model session stopped — reload cached model';}
-function rpc(type,data={},transfer=[]){if(!worker)spawn();return new Promise((resolve,reject)=>{const id=++seq;const ms=type==='convert'?90000:type==='init'?180000:0;const timer=ms?setTimeout(()=>endWorker(type+' timed out; reload cached model'),ms):null;pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});try{worker.postMessage({type,id,...data},transfer);}catch(e){pending.delete(id);clearTimeout(timer);reject(e);}});}
+function endWorker(reason='Processing canceled'){frontEnd?.close();frontEnd=null;const w=worker;worker=null;w?.terminate();for(const p of pending.values())p.reject(Error(reason));pending.clear();loaded=null;setQuick(false);$('activeVoice').textContent='Model session stopped — reload cached model';}
+function rpc(type,data={},transfer=[]){if(!worker&&type!=='init')return Promise.reject(Error('Voice session stopped. Reload the voice.'));if(!worker)spawn();return new Promise((resolve,reject)=>{const id=++seq;const ms=type==='convert'?90000:type==='init'?180000:0;const timer=ms?setTimeout(()=>endWorker(type+' timed out; reload cached model'),ms):null;pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});try{worker.postMessage({type,id,...data},transfer);}catch(e){pending.delete(id);clearTimeout(timer);reject(e);}});}
 function spawn(){worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});worker.onmessage=({data:m})=>{if(m.event){if(m.event==='step'){history.push(m.loss);chart();$('trainStats').textContent=pretty(m);}else if(m.event==='validation'){$('trainStats').textContent+='\nValidation log-energy loss: '+m.loss.toFixed(5);log('Validation epoch '+m.epoch+': '+m.loss);}else if(m.event==='index')$('indexStatus').textContent=m.done+' / '+m.total;return;}const p=pending.get(m.id);if(p){pending.delete(m.id);m.data?.error?p.reject(Error(m.data.error)):p.resolve(m.data);}};worker.onerror=e=>{endWorker(e.message||'Inference worker failed');msg('Worker failed — reload cached model and checkpoint.');};}
 function canvasDraw(id,arr,line=false){const c=$(id),g=c.getContext('2d'),w=c.width=Math.max(250,c.clientWidth*devicePixelRatio),h=c.height=Math.max(100,c.clientHeight*devicePixelRatio);g.clearRect(0,0,w,h);g.strokeStyle=getComputedStyle(document.body).getPropertyValue('--accent');g.lineWidth=Math.max(1,devicePixelRatio);g.beginPath();const count=Math.min(w,Math.max(1,arr.length));let min=0,max=1;if(line&&arr.length){min=Math.min(...arr.slice(-1000));max=Math.max(...arr.slice(-1000));if(max-min<1e-8)max=min+1;}for(let i=0;i<count;i++){const v=arr[Math.min(arr.length-1,Math.floor(i*arr.length/count))]||0,y=line?h-8-(h-16)*(v-min)/(max-min):h/2-v*h*.45,x=i*w/Math.max(1,count-1);if(i===0)g.moveTo(x,y);else g.lineTo(x,y);}g.stroke();}
 function chart(){canvasDraw('lossChart',history.slice(-1000),true);}
@@ -42,52 +46,215 @@ on('recordStart',async()=>{auth();idle();if(rec)throw Error('Already recording')
  rec={mr,stream};mr.start(1000);$('recordStart').disabled=true;$('recordStop').disabled=$('recordPause').disabled=false;tick();});
 on('recordPause',()=>{if(rec?.mr.state==='recording')rec.mr.pause();else if(rec?.mr.state==='paused')rec.mr.resume();});on('recordStop',()=>rec?.mr.stop());
 function modelConfig(){return {version:val('version'),sampleRate:num('rate'),speaker:num('speaker'),fixedFrames:num('fixedFrames')};}
+let frontEnd=null, pickerChanged=false, opening=null, quickSession=null, closing=false;
+const engineName=b=>({stream:'MeanVC2 · WASM SIMD',webgpu:'RVC · WebGPU requested',wasm:'RVC · hybrid requested',cpu:'RVC · WASM CPU'}[b]);
+function engineControls(backend){
+ const fast=backend==='stream';
+ $('speedLabel').hidden=$('bufferLabel').hidden=!fast;
+ document.querySelectorAll('.rvcOnly').forEach(x=>x.hidden=fast);
+ $('fileShift').closest('label').hidden=fast;
+ $('engineNote').textContent=fast?'160 ms blocks · 74 MB shared by both voices · runs locally without a GPU.':'RVC uses about 300 MB of model downloads. Choose Fast live if audio breaks up or WebGPU is unavailable.';
+}
+function changePicker(){
+ pickerChanged=true;
+ setQuick(false);
+ engineControls(val('starterBackend'));
+ starterStatus('Start live or load the selected voice to apply these settings.');
+}
+$('starterBackend').onchange=$('starterVoice').onchange=changePicker;
+engineControls(val('starterBackend'));
+function lockPicker(value){
+ for(const id of ['starterBackend','starterVoice','downloadStarter','prepareStarter'])$(id).disabled=value;
+}
 async function initModel(m,checkpoint=null){
- idle();auth();if(m.tail&&m.tail.bodySHA256!==m.generatorHash)throw Error('Split manifest SHA-256 does not match frozen graph');
- initializing=true;loaded=null;setQuick(false);$('activeVoice').textContent='Loading model…';$('modelStatus').textContent='Initializing local inference sessions…';
- const opts={encoder:m.encoder,model:m.generator,rmvpe:m.pitch,tail:m.tail,config:m.config,checkpoint,backend:m.backend};try{const status=await rpc('init',{options:opts});loaded=m;trained=checkpoint;index=null;$('modelStatus').textContent=pretty({...status,bodySHA256:m.generatorHash,encoderSHA256:m.encoderHash,splitTail:!!m.tail});$('activeVoice').textContent=(checkpoint?'Adapted tail • ':'Pretrained RVC • ')+(m.source||m.config.version)+' / '+m.config.sampleRate+' Hz';$('gpu').textContent=m.backend==='cpu'?'WASM CPU preview':m.backend==='wasm'?'Hybrid requested':'WebGPU requested';setQuick(true);msg('Model sessions loaded. Test audio to confirm conversion quality.');}catch(e){$('modelStatus').textContent=e.message;$('activeVoice').textContent='Model unavailable';throw e;}finally{initializing=false;}
+ idle();auth();
+ if(m.tail&&m.tail.bodySHA256!==m.generatorHash)throw Error('Split manifest SHA-256 does not match frozen graph');
+ const fast=m.backend==='stream';
+ if(worker&&(loaded?.backend==='stream')!==fast)endWorker();
+ initializing=true;loaded=null;setQuick(false);
+ $('activeVoice').textContent='Loading voice…';
+ $('modelStatus').textContent='Initializing local inference sessions…';
+ const opts=fast?{backend:m.backend,graphs:m.graphs,embedding:presets[m.selection].embedding}:
+  {encoder:m.encoder,model:m.generator,rmvpe:m.pitch,tail:m.tail,config:m.config,checkpoint,backend:m.backend};
+ try{
+  // Keep the serial graphs available for preview, file conversion and devices
+  // where a second worker would strain memory. Reuse both workers on voice change.
+  let prepare;
+  if(fast&&!frontEnd&&navigator.hardwareConcurrency>=4&&(navigator.deviceMemory??4)>=4){
+   try{
+    const extra=frontEnd=new Encoder();
+    prepare=extra.init(m.graphs).catch(e=>{
+     if(frontEnd===extra){extra.close();frontEnd=null;log('Using one voice worker. '+e.message);}
+    });
+   }catch(e){log('Using one voice worker. '+e.message);}
+  }
+  const [status]=await Promise.all([rpc('init',{options:opts}),prepare]);
+  status.parallelEncoder=!!frontEnd;
+  loaded=m;trained=checkpoint;index=null;pickerChanged=false;
+  $('modelStatus').textContent=pretty({...status,bodySHA256:m.generatorHash,encoderSHA256:m.encoderHash,splitTail:!!m.tail});
+  $('activeVoice').textContent=(checkpoint?'Adapted RVC · ':'')+(m.source||m.config.version)+' · '+m.config.sampleRate+' Hz';
+  $('gpu').textContent=engineName(m.backend);
+  if(presets[m.selection])$('starterVoice').value=m.selection;
+  $('starterBackend').value=m.backend;
+  engineControls(m.backend);setQuick(true);
+  $('latency').textContent='—';$('inputLevel').textContent=$('outputLevel').textContent='';
+  $('liveMetrics').textContent='Start to measure processing time, playback buffer and dropped blocks.';
+  canvasDraw('inputWave',[]);canvasDraw('outputWave',[]);
+  $('quickStatus').textContent='Ready. Record or select audio to compare voices.';
+  starterStatus('Ready · '+(m.source||'Imported RVC')+'.');
+  log('Loaded '+engineName(m.backend));
+  checkOffline();
+ }catch(e){
+  endWorker();
+  $('modelStatus').textContent=e.message;
+  $('activeVoice').textContent='Model unavailable';
+  throw e;
+ }finally{initializing=false;}
 }
 async function importModels(split=false){auth();await beforeModelChange();const encoder=$('encoder').files[0],originalGenerator=$('generator').files[0],pitch=$('pitchModel').files[0],tailFile=$('tail').files[0];if(!encoder||!originalGenerator)throw Error('Select encoder and generator files');let generator=originalGenerator,tail=tailFile?validateTail(JSON.parse(await tailFile.text())):null;if(split){if(tailFile)throw Error('Choose the original generator without a tail manifest');const result=await splitOnnx(originalGenerator,modelConfig());generator=result.body;tail=result.tail;}
  const m={id:'active',encoder,generator,pitch,tail,config:modelConfig(),backend:val('backend'),generatorHash:await hash(generator),encoderHash:await hash(encoder),pitchHash:pitch?await hash(pitch):null};if(tail&&tail.bodySHA256!==m.generatorHash)throw Error('Split manifest hash mismatch');await put('models',m);await initModel(m);}
 on('saveModels',()=>importModels(false));on('splitImport',()=>importModels(true));
-on('loadModels',async()=>{auth();await beforeModelChange();const m=await get('models','active');if(!m)throw Error('No cached model');$('version').value=m.config.version;$('rate').value=m.config.sampleRate;$('speaker').value=m.config.speaker;$('fixedFrames').value=m.config.fixedFrames??0;m.backend=val('backend');if((m.selection||m.source?.startsWith('Ampixa Nepali'))&&m.compatibilityRevision!==6){$('starterVoice').value=m.selection??(m.source.includes('F01')?'female':'male');$('starterBackend').value=m.backend;await loadStarter(!!m.tail);return;}await put('models',m);await initModel(m);});
+on('loadModels',async()=>{
+ auth();await beforeModelChange();
+ const m=await get('models','active');
+ if(!m){$('starterBackend').value='stream';await loadStarter();return;}
+ m.backend=val('backend');
+ if(presets[m.selection]&&m.compatibilityRevision!==7&&!m.tail){
+  $('starterVoice').value=m.selection;$('starterBackend').value=m.backend;
+  await loadStarter();return;
+ }
+ selectModel(m);await initModel(m);
+});
 let downloadController=null;
-const setQuick=enabled=>{$('quickMic').disabled=$('quickConvert').disabled=!enabled;};
+const setQuick=enabled=>{$('quickMic').disabled=$('quickConvert').disabled=!enabled||pickerChanged;};
 function starterStatus(text){$('downloadStatus').textContent=$('trainModelStatus').textContent=text;}
 function selectModel(m){$('version').value=m.config.version;$('rate').value=m.config.sampleRate;$('speaker').value=m.config.speaker;$('fixedFrames').value=m.config.fixedFrames??0;$('backend').value=m.backend;}
 async function loadStarter(split=false){
  auth();await beforeModelChange();if(downloadController)throw Error('Download active');
- const selection=val('starterVoice'),backend=split?'webgpu':val('starterBackend');let asset=EXTRA_VOICES[selection],source=asset.source;
- const adapter=backend!=='cpu'?await navigator.gpu?.requestAdapter():null;
- if(backend!=='cpu'&&!adapter)throw Error('No WebGPU adapter. Select WASM CPU preview to test locally.');
- const precision='fp32';
- downloadController=new AbortController();$('downloadStarter').disabled=$('prepareStarter').disabled=true;$('cancelDownload').disabled=false;converting=true;
+ const selection=val('starterVoice'),backend=split?'webgpu':val('starterBackend');
+ const {signal}=downloadController=new AbortController();
+ const {name:source}=presets[selection];
+ lockPicker(true);setQuick(false);$('cancelDownload').disabled=false;converting=true;
+ let memoryOnly=false;
+ const load=async(label,asset)=>{
+  signal.throwIfAborted();
+  const id='asset:'+asset.sha256;
+  let cached;
+  try{cached=await get('settings',id);}catch{memoryOnly=true;}
+  if(cached?.blob?.size===asset.bytes)return cached.blob;
+  let last=0;
+  const blob=await downloadAsset(asset,signal,(n,total,speed)=>{
+   if(n!==total&&performance.now()-last<80)return;
+   last=performance.now();
+   starterStatus(label+' · '+(n/1e6).toFixed(1)+' / '+(total/1e6).toFixed(1)+' MB · '+(speed/1e6).toFixed(1)+' MB/s');
+  });
+  try{await put('settings',{id,blob});}catch(e){memoryOnly=true;log(e.message);}
+  return blob;
+ };
  try{
-  const verified=await getVerifiedEnglish(selection,downloadController.signal);if(verified){asset=verified;source=asset.source;}else if(selection.startsWith('en_')){starterStatus('Official validated export unavailable; using experimental local converter.');}
-  const cacheKey='starter:v6:'+selection+':'+asset.sha256+':'+precision+':'+(split?'split':'inference');const cachedModel=await get('models',cacheKey);
-  if(cachedModel){const m={...cachedModel,id:'active',backend};starterStatus('Cached model found; opening local sessions…');selectModel(m);$('cancelDownload').disabled=true;converting=false;await initModel(m);await put('models',m);starterStatus(source+' ready. No model downloads needed.');return;}
-  const load=async(key,asset)=>{const cached=await get('settings','asset:'+asset.sha256);if(cached?.blob&&(!asset.bytes||cached.blob.size===asset.bytes)){starterStatus(key+' — previously verified cached model');return cached.blob;}
-   const b=await downloadAsset(asset,downloadController.signal,(n,total,speed)=>starterStatus(key+' '+(n/1e6).toFixed(1)+' / '+(total?(total/1e6).toFixed(1):'?')+' MB • '+(speed/1e6).toFixed(1)+' MB/s'));await put('settings',{id:'asset:'+asset.sha256,blob:b});return b;};
-  let encoder=await load('ContentVec',MODEL_PACK.contentvec),generator=await load('RVC '+source,asset),tail=null;
-  const config={...MODEL_PACK.config,fixedFrames:0,sampleRate:asset.sampleRate??MODEL_PACK.config.sampleRate};
-  if(asset.format==='pth'){starterStatus('Converting English checkpoint locally to variable-length ONNX…');const result=await convertPth(generator);generator=result.generator;config.sampleRate=result.sampleRate;}
-  if(precision==='fp32'){starterStatus('Preparing FP32 compatibility locally (additional memory; first time only)…');const preparedKey='encoder:fp32:'+MODEL_PACK.contentvec.sha256;const prepared=await get('settings',preparedKey);encoder=prepared?.blob??await promoteFp16(encoder);if(!prepared?.blob)await put('settings',{id:preparedKey,blob:encoder});if(!verified)generator=await promoteFp16(generator);}
-  if(split){starterStatus('Splitting the pretrained final convolution for GPU training…');const parts=await splitOnnx(generator,config);generator=parts.body;tail=parts.tail;}
-  const m={id:'active',encoder,generator,tail,config,backend,generatorHash:tail?.bodySHA256??await hash(generator),encoderHash:await hash(encoder),pitchHash:null,source,selection,compatibilityRevision:6};
-  await put('models',{...m,id:cacheKey});selectModel(m);starterStatus('Model files cached. Initializing local inference sessions…');$('cancelDownload').disabled=true;converting=false;await initModel(m);await put('models',m);starterStatus(source+' ready. '+(split?'Experimental final-layer training is enabled.':'Record a short sample or choose an audio file to test.'));
- }catch(e){starterStatus('Model setup failed: '+e.message+(backend==='webgpu'?' — Try WASM CPU preview if WebGPU is incompatible.':''));throw e;}
- finally{converting=false;downloadController=null;$('downloadStarter').disabled=$('prepareStarter').disabled=false;$('cancelDownload').disabled=true;}
+  let m;
+  if(backend==='stream'){
+   starterStatus('Opening the shared English voice models…');
+   const graphs=loaded?.backend==='stream'?loaded.graphs:await loadStreamPack(load);
+   m={backend,graphs,selection,source,config:{sampleRate:16000}};
+  }else{
+   if(backend!=='cpu'&&!(await navigator.gpu?.requestAdapter()))throw Error('No WebGPU adapter. Choose Fast live for local conversion.');
+   starterStatus('Checking verified English RVC model…');
+   let asset=await getVerifiedEnglish(selection,signal);
+   const infoKey='english:v7:'+selection;
+   if(asset)await put('settings',{id:infoKey,asset});
+   else asset=(await get('settings',infoKey))?.asset;
+   if(!asset)throw Error('The verified RVC model is unavailable. Try Fast live or reconnect to download RVC.');
+   const cacheKey='starter:v7:'+selection+':'+asset.sha256+':'+(split?'split':'inference');
+   const cached=await get('models',cacheKey);
+   if(cached)m={...cached,id:'active',backend};
+   else{
+    const preparedKey='encoder:fp32:'+MODEL_PACK.contentvec.sha256;
+    let encoder=(await get('settings',preparedKey))?.blob;
+    if(!encoder){
+     const raw=await load('ContentVec',MODEL_PACK.contentvec);
+     starterStatus('Preparing the RVC encoder in FP32…');
+     encoder=await promoteFp16(raw);
+     await put('settings',{id:preparedKey,blob:encoder});
+    }
+    let generator=await load('RVC '+source,asset),tail=null;
+    const config={version:'v2',speaker:0,fixedFrames:0,sampleRate:asset.sampleRate,noiseScale:.666};
+    if(split){
+     starterStatus('Preparing the final convolution for training…');
+     const parts=await splitOnnx(generator,config);
+     generator=parts.body;tail=parts.tail;
+    }
+    m={id:'active',encoder,generator,tail,config,backend,generatorHash:tail?.bodySHA256??asset.sha256,
+       encoderHash:await hash(encoder),pitchHash:null,source,selection,compatibilityRevision:7};
+    await put('models',{...m,id:cacheKey});
+   }
+   selectModel(m);
+  }
+  signal.throwIfAborted();
+  starterStatus('Warming up '+source+'…');
+  $('cancelDownload').disabled=true;
+  converting=false;
+  await initModel(m);
+  if(backend!=='stream'){await put('models',m);checkOffline();}
+  if(split)starterStatus(source+' ready for final-layer training.');
+  if(memoryOnly)starterStatus(source+' ready. Browser storage is unavailable, so some files will need to download again.');
+ }catch(e){
+  starterStatus(signal.aborted?'Download canceled.':'Voice setup failed. '+e.message);
+  throw e;
+ }finally{
+  converting=false;downloadController=null;
+  lockPicker(false);setQuick(!!loaded);$('cancelDownload').disabled=true;
+ }
 }
-on('downloadStarter',()=>loadStarter(false));on('prepareStarter',()=>loadStarter(true));on('cancelDownload',()=>downloadController?.abort());
+on('downloadStarter',()=>loadStarter(false));
+on('prepareStarter',()=>loadStarter(true));
+on('cancelDownload',()=>downloadController?.abort());
+function microphone(){
+ const id=val('mic');
+ return navigator.mediaDevices.getUserMedia({audio:{channelCount:1,...(id?{deviceId:{exact:id}}:{})}});
+}
 async function preview(blob){
- ready();idle();converting=true;setQuick(false);$('quickStatus').textContent='Running actual local RVC inference…';$('quickSave').disabled=true;quickBlob=null;$('quickOutput').removeAttribute('src');$('quickOutput').load();
- try{const a=await decode(blob),pcm=a.pcm.slice(0,32000);if(pcm.length<3200)throw Error('Record at least 0.2 seconds of audio');play('quickOriginal',wav(pcm,16000));const r=await convertChunk(pcm,num('shift'));if(r.silence)throw Error('Microphone or source file is nearly silent. Check input level and microphone selection.');quickBlob=wav(r.pcm,r.rate);play('quickOutput',quickBlob);$('quickSave').disabled=false;$('quickStatus').textContent='Converted '+(r.pcm.length/r.rate).toFixed(2)+' s in '+(r.ms/1000).toFixed(2)+' s • '+(loaded.backend==='cpu'?'WASM CPU':'WebGPU requested')+' • '+loaded.source+'\nInput RMS '+(r.inputStats?.rms??0).toFixed(5)+' | Output RMS '+(r.outputStats?.rms??0).toFixed(5)+' | Encoder '+Math.round(r.encoderMs)+' ms | Generator '+Math.round(r.synthesisMs)+' ms';}
- catch(e){$('quickStatus').textContent='Conversion failed: '+e.message;throw e;}finally{converting=false;setQuick(!!loaded);}
+ ready();idle();converting=true;setQuick(false);
+ $('quickStatus').textContent='Converting locally…';$('quickSave').disabled=true;quickBlob=null;
+ $('quickOutput').removeAttribute('src');$('quickOutput').load();
+ try{
+  const a=await decode(blob);
+  const limit=loaded.config.fixedFrames?Math.min(96000,loaded.config.fixedFrames*160):96000;
+  const pcm=a.pcm.slice(0,limit);
+  if(pcm.length<3200)throw Error('Record at least 0.2 seconds of audio');
+  play('quickOriginal',wav(pcm,16000));
+  const r=await convertChunk(pcm,num('shift'));
+  if(r.silence)throw Error('The source is silent. Check the microphone selection and input level.');
+  quickBlob=wav(r.pcm,r.rate);
+  play('quickOutput',quickBlob);
+  $('quickSave').disabled=false;
+  $('quickStatus').textContent='Converted '+(r.pcm.length/r.rate).toFixed(2)+' s in '+(r.ms/1000).toFixed(2)+' s · '+engineName(loaded.backend)+' · '+(loaded.source||'Imported voice')+'\nInput RMS '+r.inputStats.rms.toFixed(5)+' · Output RMS '+r.outputStats.rms.toFixed(5)+' · Encoder '+Math.round(r.encoderMs)+' ms · Synthesis '+Math.round(r.synthesisMs)+' ms';
+ }catch(e){$('quickStatus').textContent='Conversion failed. '+e.message;throw e;}
+ finally{converting=false;setQuick(!!loaded);}
 }
 on('quickConvert',async()=>{const file=$('quickFile').files[0];if(!file)throw Error('Select an audio file first');await preview(file);});
-on('quickMic',async()=>{ready();idle();quickRecording=true;setQuick(false);let stream;
- try{stream=await navigator.mediaDevices.getUserMedia({audio:true});const mr=new MediaRecorder(stream),chunks=[];const recorded=new Promise((resolve,reject)=>{mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};mr.onerror=e=>reject(e.error);mr.onstop=()=>resolve(new Blob(chunks,{type:mr.mimeType}));});$('quickStatus').textContent='Recording 2 seconds — speak now';mr.start();setTimeout(()=>{if(mr.state!=='inactive')mr.stop();},2000);const blob=await recorded;stream.getTracks().forEach(t=>t.stop());quickRecording=false;await preview(blob);}
- finally{stream?.getTracks().forEach(t=>t.stop());quickRecording=false;setQuick(!!loaded);}
+on('quickMic',async()=>{
+ ready();idle();quickRecording=true;setQuick(false);
+ const session=quickSession={};
+ let stream,timer;
+ try{
+  stream=await microphone();if(session!==quickSession)return;
+  const mr=session.mr=new MediaRecorder(stream),chunks=[];
+  const recorded=new Promise((resolve,reject)=>{
+   mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+   mr.onerror=e=>reject(e.error);
+   mr.onstop=()=>resolve(new Blob(chunks,{type:mr.mimeType}));
+  });
+  $('quickStatus').textContent='Recording for 4 seconds. Speak now.';
+  mr.start();timer=setTimeout(()=>{if(mr.state!=='inactive')mr.stop();},4000);
+  const blob=await recorded;
+  stream.getTracks().forEach(t=>t.stop());
+  if(session!==quickSession)return;
+  quickRecording=false;await preview(blob);
+ }finally{
+  clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop());
+  if(session===quickSession){quickSession=null;quickRecording=false;setQuick(!!loaded);}
+ }
 });
 let convertedPth=null;
 on('convertPth',async()=>{auth();await beforeModelChange();const f=$('pthFile').files[0];if(!f)throw Error('Choose a local RVC v2 PTH');converting=true;$('convertPth').disabled=true;$('pthSave').disabled=$('pthLoad').disabled=true;try{$('pthStatus').textContent='Converting locally…';convertedPth=await convertPth(f);await put('settings',{id:'lastConvertedPth',...convertedPth,name:f.name});$('pthStatus').textContent='ONNX created: '+(convertedPth.generator.size/1e6).toFixed(1)+' MB; '+convertedPth.sampleRate+' Hz; dynamic frames. Import via Model Manager with ContentVec or use Load converted voice.';$('pthSave').disabled=$('pthLoad').disabled=false;}catch(e){$('pthStatus').textContent=e.message;throw e;}finally{converting=false;$('convertPth').disabled=false;}});
@@ -104,12 +271,23 @@ async function loadSingleGenerator(blob,rate,name,split=false){
 on('pthLoad',async()=>{const v=convertedPth??await get('settings','lastConvertedPth');if(!v)throw Error('Convert or select an ONNX file first');await loadSingleGenerator(v.generator,v.sampleRate,v.name??'Local PTH conversion');});
 on('onnxLoad',async()=>{const f=$('singleOnnx').files[0];if(!f)throw Error('Choose your exported ONNX');await loadSingleGenerator(f,num('rate'),f.name);});
 on('onnxTrain',async()=>{const f=$('singleOnnx').files[0];const v=convertedPth??await get('settings','lastConvertedPth');if(!f&&!v)throw Error('Choose an ONNX or convert a PTH first');await loadSingleGenerator(f??v.generator,f?num('rate'):v.sampleRate,f?.name??v.name??'Local PTH conversion',true);});
-on('activeTrain',async()=>{auth();await beforeModelChange();const active=loaded??await get('models','active');if(!active)throw Error('Load a voice first');if(active.tail){await initModel({...active,backend:'webgpu'});document.querySelector('nav button[data-page="training"]').click();return;}converting=true;try{$('trainModelStatus').textContent='Splitting active model…';const {body,tail}=await splitOnnx(active.generator,active.config);const m={...active,id:'active',generator:body,tail,generatorHash:tail.bodySHA256,backend:'webgpu'};converting=false;await initModel(m);await put('models',m);$('trainModelStatus').textContent='Training model loaded';document.querySelector('nav button[data-page="training"]').click();}catch(e){$('trainModelStatus').textContent=e.message;throw e;}finally{converting=false;}});
+on('activeTrain',async()=>{auth();await beforeModelChange();const active=loaded??await get('models','active');if(active?.backend==='stream'){await loadStarter(true);document.querySelector('nav button[data-page=training]').click();return;}if(!active)throw Error('Load a voice first');if(active.tail){await initModel({...active,backend:'webgpu'});document.querySelector('nav button[data-page="training"]').click();return;}converting=true;try{$('trainModelStatus').textContent='Splitting active model…';const {body,tail}=await splitOnnx(active.generator,active.config);const m={...active,id:'active',generator:body,tail,generatorHash:tail.bodySHA256,backend:'webgpu'};converting=false;await initModel(m);await put('models',m);$('trainModelStatus').textContent='Training model loaded';document.querySelector('nav button[data-page="training"]').click();}catch(e){$('trainModelStatus').textContent=e.message;throw e;}finally{converting=false;}});
 get('settings','lastConvertedPth').then(v=>{if(v&&!convertedPth){convertedPth=v;$('pthSave').disabled=$('pthLoad').disabled=false;$('pthStatus').textContent='Previously converted ONNX restored from local storage.';}}).catch(e=>log(e.message));
-on('resetProcessing',async()=>{if(live)await stopLive();downloadController?.abort();stopConvert=true;if(worker)endWorker('Stopped by user');$('quickStatus').textContent='Processing stopped. Reload your cached model to retry.';msg('Stopped inference and released the model session. Saved files and checkpoints are unchanged.');});
+on('resetProcessing',async()=>{downloadController?.abort();cancelQuick();stopConvert=true;if(worker)endWorker('Stopped by user');if(live||opening)await stopLive();$('quickStatus').textContent='Processing stopped. Reload your cached model to retry.';msg('Stopped inference and released the model session. Saved files and checkpoints are unchanged.');});
 on('quickSave',()=>{if(quickBlob)download(quickBlob,'resonance-pretrained-preview.wav');});
-$('consent').addEventListener('change',async()=>{if(!$('consent').checked||loaded||converting||downloadController)return;try{const m=await get('models','active');if(!loaded&&!converting&&!downloadController&&!initializing&&(m?.selection||m?.source?.startsWith('Ampixa Nepali'))&&!m.tail){$('starterVoice').value=m.selection??(m.source.includes('F01')?'female':'male');$('starterBackend').value=m.backend;starterStatus('Restoring cached pretrained voice…');if(m.compatibilityRevision!==6){starterStatus('Upgrading cached model to stable FP32 precision…');await loadStarter(false);}else{selectModel(m);await initModel(m);starterStatus(m.source+' restored from local storage.');}}}catch(e){starterStatus('Cached model initialization failed: '+e.message+' — choose a backend and load again.');}});
-on('deleteModels',async()=>{idle();if(!confirm('Remove locally cached model files?'))return;for(const id of await keys('models'))await del('models',id);for(const key of await keys('settings'))if(key.startsWith('asset:')||key.startsWith('encoder:'))await del('settings',key);worker?.terminate();worker=null;loaded=null;trained=null;setQuick(false);$('activeVoice').textContent='No model loaded';$('modelStatus').textContent='Models removed';});
+$('consent').addEventListener('change',async()=>{
+ if(!$('consent').checked){
+  downloadController?.abort();
+  if(live||opening)await stopLive();
+  cancelQuick();
+ }
+});
+function cancelQuick(){
+ const mr=quickSession?.mr;
+ quickSession=null;quickRecording=false;
+ if(mr&&mr.state!=='inactive')mr.stop();
+}
+on('deleteModels',async()=>{idle();if(!confirm('Remove locally cached model files?'))return;for(const id of await keys('models'))await del('models',id);for(const key of await keys('settings'))if(key.startsWith('asset:')||key.startsWith('encoder:')||key.startsWith('english:'))await del('settings',key);endWorker();trained=null;setQuick(false);$('activeVoice').textContent='No model loaded';$('modelStatus').textContent='Models removed';starterStatus('Local model cache cleared.');checkOffline();});
 const baseKey=m=>[m.generatorHash,m.encoderHash,m.pitchHash??'autocorr',m.config.version,m.config.sampleRate,m.config.speaker,m.config.fixedFrames??0].join(':');
 async function trainRun(resume=false){
  ready();idle();if(!loaded.tail)throw Error('Training requires split RVC graph and manifest');if(loaded.backend!=='webgpu')throw Error('Training requires a WebGPU-requested frozen network');let options;
@@ -121,23 +299,199 @@ async function trainRun(resume=false){
  training=true;history=[];$('train').disabled=$('resume').disabled=true;$('pause').disabled=false;$('saveVoice').disabled=true;try{const result=await rpc('train',{options});trained=result.state;$('saveVoice').disabled=!trained?.step;msg(result.paused?'Paused. Last completed step saved.':'Training run ended. Listen to conversion before judging quality.');}finally{training=false;$('train').disabled=$('resume').disabled=false;$('pause').disabled=true;}
 }
 on('train',()=>trainRun(false));on('resume',()=>trainRun(true));on('pause',()=>worker?.postMessage({type:'stop'}));
-on('buildIndex',async()=>{ready();idle();const ids=await keys('segments');if(!ids.length)throw Error('Prepare dataset segments first');$('buildIndex').disabled=true;converting=true;try{index=await rpc('index',{ids});$('indexStatus').textContent=`${index.data.length/index.dim} real ContentVec vectors; ${index.data.byteLength.toLocaleString()} bytes`;await put('settings',{id:'retrieval:'+baseKey(loaded),index});}finally{converting=false;$('buildIndex').disabled=false;}});
+on('buildIndex',async()=>{ready();idle();if(loaded.backend==='stream')throw Error('Retrieval indexes require RVC.');const ids=await keys('segments');if(!ids.length)throw Error('Prepare dataset segments first');$('buildIndex').disabled=true;converting=true;try{index=await rpc('index',{ids});$('indexStatus').textContent=`${index.data.length/index.dim} real ContentVec vectors; ${index.data.byteLength.toLocaleString()} bytes`;await put('settings',{id:'retrieval:'+baseKey(loaded),index});}finally{converting=false;$('buildIndex').disabled=false;}});
 async function refreshVoices(){const root=$('voicesList');root.replaceChildren();for(const id of await keys('voices')){const v=await get('voices',id);item(root,v.name,`${v.state.step} updates • ${v.config.version} • ${date(v.created)}`,[['Load',async()=>{const m=await get('models','active');if(!m||baseKey(m)!==v.baseKey)throw Error('Matching cached base models required');await initModel(m,v.state);index=v.index??null;}],['Export',()=>download(new Blob([JSON.stringify(v)],{type:'application/json'}),v.name.replace(/[^a-z0-9_-]/gi,'_')+'.resonance.json')],['Delete',async()=>{idle();await del('voices',id);await refreshVoices();}]]);}}
 on('saveVoice',async()=>{ready();if(!trained?.step)throw Error('No completed parameter updates');const name=val('voiceName').trim();if(!name)throw Error('Name required');const state=trained,v={format:'resonance-voice-v1',id:uid(),name,created:Date.now(),baseKey:baseKey(loaded),config:loaded.config,state,index:index?{dim:index.dim,data:Array.from(index.data)}:null};await put('voices',v);await refreshVoices();msg('Actual final-layer weights and optimizer state saved.');});
 on('importVoice',async()=>{auth();idle();const f=$('importVoiceFile').files[0];if(!f)throw Error('Choose voice JSON');const v=JSON.parse(await f.text());if(v.format!=='resonance-voice-v1'||!v.state||!Number.isInteger(v.state.step)||v.state.step<1||typeof v.baseKey!=='string'||typeof v.name!=='string'||!['weights','m','v'].every(k=>Array.isArray(v.state[k])&&v.state[k].length<=4096&&v.state[k].every(Number.isFinite)))throw Error('Unsupported voice package');v.id=uid();await put('voices',v);await refreshVoices();});
-async function convertChunk(pcm,shift){return rpc('convert',{pcm,options:{shift,index,retrieval:index?num('mix'):0}},[pcm.buffer]);}
+async function convertChunk(pcm,shift,options={}){
+ const retrieval=index?num('mix'):0;
+ return rpc('convert',{pcm,options:{shift,index:retrieval?index:null,retrieval,steps:num('quality')||2,...options}},[pcm.buffer]);
+}
 async function refreshOutputs(){const root=$('outputList');root.replaceChildren();for(const id of await keys('outputs')){const r=await get('outputs',id);item(root,r.name,date(r.created),[['Play',()=>play('convertedAudio',r.blob)],['WAV',()=>download(r.blob,r.name+'.wav')],['Delete',async()=>{await del('outputs',id);await refreshOutputs();}]]);}}
-on('convert',async()=>{ready();idle();const files=[...$('convertFiles').files];if(!files.length)throw Error('Choose source audio');converting=true;stopConvert=false;$('convert').disabled=true;$('cancelConvert').disabled=false;try{for(const f of files){const a=await decode(f),parts=[];let totalMs=0;const hop=32000,pad=3200;let rate=loaded.config.sampleRate;for(let i=0;i<a.pcm.length&&!stopConvert;i+=hop){const start=Math.max(0,i-pad),end=Math.min(a.pcm.length,i+hop+pad),r=await convertChunk(a.pcm.slice(start,end),num('fileShift'));rate=r.rate;const trim=Math.round((i-start)*rate/16000),count=Math.min(r.pcm.length-trim,Math.round(Math.min(hop,a.pcm.length-i)*rate/16000));if(count<=0)throw Error('Invalid generated duration');const part=r.pcm.slice(trim,trim+count);const fade=Math.min(Math.round(rate*.005),part.length>>1);for(let j=0;j<fade;j++){part[j]*=j/fade;part[part.length-j-1]*=j/fade;}parts.push(part);totalMs+=r.ms;$('convertStatus').textContent=`${f.name}: ${Math.min(100,100*(i+hop)/a.pcm.length).toFixed(0)}% • ${totalMs.toFixed(0)} ms inference`;}if(stopConvert)break;const pcm=concat(parts),blob=wav(pcm,rate);await put('outputs',{id:uid(),name:f.name.replace(/\.[^.]+$/,'')+' converted',blob,created:Date.now()});play('convertedAudio',blob);await refreshOutputs();msg('Converted '+f.name+' locally.');}}finally{converting=false;$('convert').disabled=false;$('cancelConvert').disabled=true;}});
+on('convert',async()=>{ready();idle();const files=[...$('convertFiles').files];if(!files.length)throw Error('Choose source audio');converting=true;stopConvert=false;$('convert').disabled=true;$('cancelConvert').disabled=false;try{for(const f of files){const a=await decode(f),parts=[];let totalMs=0;const hop=loaded.backend==='stream'?96000:32000,pad=3200;let rate=loaded.config.sampleRate;for(let i=0;i<a.pcm.length&&!stopConvert;i+=hop){const start=Math.max(0,i-pad),end=Math.min(a.pcm.length,i+hop+pad),r=await convertChunk(a.pcm.slice(start,end),num('fileShift'));rate=r.rate;const trim=Math.round((i-start)*rate/16000),count=Math.min(r.pcm.length-trim,Math.round(Math.min(hop,a.pcm.length-i)*rate/16000));if(count<=0)throw Error('Invalid generated duration');const part=r.pcm.slice(trim,trim+count);const fade=Math.min(Math.round(rate*.005),part.length>>1);for(let j=0;j<fade;j++){part[j]*=j/fade;part[part.length-j-1]*=j/fade;}parts.push(part);totalMs+=r.ms;$('convertStatus').textContent=`${f.name}: ${Math.min(100,100*(i+hop)/a.pcm.length).toFixed(0)}% • ${totalMs.toFixed(0)} ms inference`;}if(stopConvert)break;const pcm=concat(parts),blob=wav(pcm,rate);await put('outputs',{id:uid(),name:f.name.replace(/\.[^.]+$/,'')+' converted',blob,created:Date.now()});play('convertedAudio',blob);await refreshOutputs();msg('Converted '+f.name+' locally.');}}finally{converting=false;$('convert').disabled=false;$('cancelConvert').disabled=true;}});
 on('cancelConvert',()=>stopConvert=true);
-async function listMics(){try{const devices=await navigator.mediaDevices.enumerateDevices(),select=$('mic');select.replaceChildren(new Option('Default device',''));for(const d of devices.filter(x=>x.kind==='audioinput'))select.append(new Option(d.label||'Microphone '+select.options.length,d.deviceId));}catch{}}
-on('startLive',async()=>{ready();idle();if(loaded.backend==='cpu')throw Error('WASM preview is for files and short microphone recordings; use WebGPU for experimental live conversion');const stream=await navigator.mediaDevices.getUserMedia({audio:val('mic')?{deviceId:{exact:val('mic')}}:true});const ctx=new AudioContext();try{await ctx.audioWorklet.addModule('src/audio-worklet.js');await ctx.resume();const node=new AudioWorkletNode(ctx,'resonance-stream'),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination(),source=ctx.createMediaStreamSource(stream);source.connect(node);node.connect(gain);gain.connect(ctx.destination);node.connect(dest);gain.gain.value=$('monitor').checked?1:0;node.port.postMessage({type:'config',seconds:num('chunk')});const s={stream,ctx,node,gain,dest,busy:false,dropped:0,previous:new Float32Array(0),metrics:{},record:null};live=s;
- node.port.onmessage=async({data:m})=>{if(live!==s)return;if(m.type==='metrics'){s.metrics=m;$('liveMetrics').textContent=pretty({queueMs:Math.round(m.queued/ctx.sampleRate*1000),underrunCallbacks:m.underruns,droppedBlocks:s.dropped+m.dropped,realTimeFactor:s.rtf??null,encoderMs:s.encoderMs??null,pitchMs:s.pitchMs??null,generatorMs:s.generatorMs??null,modelFrames:loaded?.config.fixedFrames||'dynamic',inputRMS:s.inputRMS??null,outputRMS:s.outputRMS??null});return;}if(m.type!=='chunk')return;canvasDraw('inputWave',m.pcm);if(s.busy){s.dropped++;s.previous=new Float32Array(0);return;}s.busy=true;try{const curr=resample(m.pcm,ctx.sampleRate,16000),prefix=s.previous;const audio=concat([prefix,curr]);s.previous=curr.slice(-3200);const r=await convertChunk(audio,num('shift'));if(live!==s)return;s.inputRMS=r.inputStats?.rms??null;s.outputRMS=r.outputStats?.rms??null;const trim=Math.round(prefix.length*r.rate/16000),converted=r.pcm.slice(trim,trim+Math.round(curr.length*r.rate/16000));let output=resample(converted,r.rate,ctx.sampleRate);const fade=Math.min(Math.round(ctx.sampleRate*.005),output.length>>1);for(let i=0;i<fade;i++){output[i]*=i/fade;output[output.length-i-1]*=i/fade;}canvasDraw('outputWave',output);s.rtf=+(r.ms/(curr.length/16)).toFixed(2);s.encoderMs=Math.round(r.encoderMs);s.pitchMs=Math.round(r.pitchMs);s.generatorMs=Math.round(r.synthesisMs);$('latency').textContent=r.ms.toFixed(0)+' ms';node.port.postMessage({type:'audio',pcm:output},[output.buffer]);$('liveState').textContent=r.silence?'No speech detected':s.rtf>1?'Too slow for real time':'Processing';}catch(e){if(live===s){msg('Live conversion failed: '+e.message);await stopLive();}}finally{s.busy=false;}};
- stream.getAudioTracks()[0].onended=()=>stopLive();$('liveState').textContent='Starting…';$('startLive').disabled=true;$('stopLive').disabled=false;$('liveRec').disabled=false;await listMics();}catch(e){stream.getTracks().forEach(t=>t.stop());await ctx.close();throw e;}});
-async function stopLive(){const s=live;if(!s)return;live=null;if(s.busy&&pending.size)endWorker('Live conversion stopped');if(s.record&&s.record.state!=='inactive')s.record.stop();s.stream.getTracks().forEach(t=>t.stop());s.node.disconnect();await s.ctx.close().catch(()=>{});$('liveState').textContent=loaded?'Stopped':'Stopped — reload cached model';$('startLive').disabled=false;$('stopLive').disabled=$('liveRec').disabled=$('liveRecStop').disabled=true;}
-on('stopLive',stopLive);$('monitor').onchange=()=>{if(live)live.gain.gain.value=$('monitor').checked?1:0;};
-on('liveRec',()=>{if(!live)throw Error('Start conversion');const s=live,mr=new MediaRecorder(s.dest.stream),chunks=[];mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};mr.onstop=async()=>{try{const blob=new Blob(chunks,{type:mr.mimeType}),a=await decode(blob,loaded?.config.sampleRate??40000),b=wav(a.pcm,a.rate);play('liveAudio',b);await put('outputs',{id:uid(),name:'Live conversion '+date(Date.now()),blob:b,created:Date.now()});await refreshOutputs();}catch(e){msg(e.message);}finally{$('liveRec').disabled=!live;$('liveRecStop').disabled=true;}};s.record=mr;mr.start(1000);$('liveRec').disabled=true;$('liveRecStop').disabled=false;});
-on('liveRecStop',()=>live?.record?.stop());
+async function listMics(){
+ try{
+  const devices=await navigator.mediaDevices.enumerateDevices(),select=$('mic'),current=select.value;
+  select.replaceChildren(new Option('Default device',''));
+  for(const d of devices.filter(x=>x.kind==='audioinput'&&x.deviceId&&x.deviceId!=='default')){
+   select.append(new Option(d.label||'Microphone '+select.options.length,d.deviceId));
+  }
+  if([...select.options].some(o=>o.value===current))select.value=current;
+ }catch{}
+}
+function liveState(text,mode=''){
+ $('liveState').textContent=text;$('liveState').dataset.mode=mode;
+}
+function lockLive(active){
+ $('startLive').disabled=active;
+ $('stopLive').disabled=!active;
+ $('mic').disabled=$('chunk').disabled=$('quality').disabled=$('buffer').disabled=active;
+ lockPicker(active);setQuick(!active&&!!loaded);
+}
+function level(rms){return rms<.00001?'quiet':Math.round(20*Math.log10(rms))+' dBFS';}
+function showMetrics(s){
+ const result=s.result;
+ if(!result)return;
+ const {rtf,elapsed,input,outputRms,steps,blocks,silence}=result;
+ const lag=Math.round((s.metrics.queued||0)*1000/s.ctx.sampleRate);
+ const dropped=s.queue.dropped+(s.metrics.dropped||0);
+ $('inputLevel').textContent=level(input);$('outputLevel').textContent=level(outputRms);
+ $('latency').textContent=Math.round(elapsed)+' ms per '+Math.round(1000*s.pipeline.config.seconds)+' ms block';
+ $('liveMetrics').textContent=[
+   'Block load '+Math.round(rtf*100)+'%',s.pipeline.fast?steps+(steps===1?' step':' steps'):Math.round(result.encoderMs)+' ms encoder · '+Math.round(result.synthesisMs)+' ms generator',
+   lag+' ms buffered',dropped+' dropped', (s.metrics.underruns||0)+(s.metrics.underruns===1?' playback gap':' playback gaps')
+ ].join(' · ');
+ if(blocks<3)liveState('Filling playback buffer…');
+ else if(rtf>1)liveState(s.pipeline.fast?(steps===1?'Falling behind · close busy tabs or use a recorded test':'Falling behind · use Fastest'):'Falling behind · try Fast live','bad');
+ else if(silence)liveState('Listening · check mic if speaking');
+ else liveState($('monitor').checked?'Live':'Live · monitor muted','good');
+}
+function prepareNext(s){
+ if(!s.encoder||s.ahead||!s.queue.pending.length)return;
+ const item=s.queue.next();
+ s.ahead=s.pipeline.prepare(item,s.encoder).catch(e=>{
+  if(live===s){
+   log('Returning to one worker. '+e.message);
+   s.encoder.close();frontEnd=s.encoder=null;
+  }
+  return {...item,reset:true};
+ });
+}
+async function pump(s){
+ try{
+  while(live===s){
+   prepareNext(s);
+   const item=s.ahead?await s.ahead:s.queue.next();
+   s.ahead=null;
+   if(!item||live!==s)break;
+   prepareNext(s);
+   const result=await s.pipeline.process(item);
+   if(live!==s)return;
+   s.result=result;
+   const output=result.output;
+   canvasDraw('outputWave',output);
+   s.node.port.postMessage({type:'audio',pcm:output},[output.buffer]);
+   showMetrics(s);
+  }
+ }catch(e){
+  if(live===s){
+   s.processing=null;
+   await stopLive();
+   liveState('Conversion failed','bad');
+   $('liveMetrics').textContent=e.message;
+   msg('Live conversion failed. '+e.message);
+  }
+ }finally{s.processing=null;}
+}
+on('startLive',async()=>{
+ auth();idle();
+ if(!loaded||pickerChanged){
+  $('startLive').disabled=true;
+  try{await loadStarter();}finally{$('startLive').disabled=false;}
+ }
+ ready();idle();
+ const token=opening={};
+ lockLive(true);
+ liveState('Waiting for microphone…');
+ $('latency').textContent='—';
+ $('liveMetrics').textContent='Starting local audio…';
+ let stream,ctx;
+ try{
+  stream=await microphone();
+  if(opening!==token)return;
+  ctx=new AudioContext({latencyHint:'interactive'});
+  await ctx.audioWorklet.addModule(new URL('./audio-worklet.js',import.meta.url));
+  await ctx.resume();
+  if(opening!==token)return;
+  const node=new AudioWorkletNode(ctx,'resonance-stream',{channelCount:1,channelCountMode:'explicit',outputChannelCount:[1]});
+  const gain=ctx.createGain(),dest=ctx.createMediaStreamDestination(),source=ctx.createMediaStreamSource(stream);
+  gain.gain.value=$('monitor').checked?1:0;
+  const pipeline=new LivePipeline(loaded,ctx.sampleRate,num('chunk'),val('quality'),
+    (pcm,options)=>convertChunk(pcm,num('shift'),options));
+  if(pipeline.fast)pipeline.config.bufferSeconds=num('buffer');
+  const s={stream,ctx,node,gain,dest,source,pipeline,encoder:pipeline.fast?frontEnd:null,queue:new LiveQueue(pipeline.fast?3:1),metrics:{},record:null};
+  node.port.onmessage=({data:m})=>{
+   if(live!==s)return;
+   if(m.type==='metrics'){s.metrics=m;showMetrics(s);return;}
+   if(m.type!=='chunk')return;
+   canvasDraw('inputWave',m.pcm);
+   s.queue.push(m.pcm);
+   if(!s.processing)s.processing=pump(s);else prepareNext(s);
+  };
+  node.port.postMessage({type:'config',...pipeline.config});
+  source.connect(node);node.connect(gain);gain.connect(ctx.destination);node.connect(dest);
+  stream.getAudioTracks()[0].onended=()=>{if(live===s)stopLive();};
+  live=s;opening=null;
+  liveState('Listening…');
+  $('liveRec').disabled=false;
+  listMics();
+ }catch(e){
+  if(opening===token){
+   lockLive(false);opening=null;
+   liveState('Could not start microphone','bad');
+   $('liveMetrics').textContent=e.name==='NotAllowedError'?'Allow microphone access in Chrome’s site settings, then start again.':e.message;
+   throw e;
+  }
+ }finally{
+  if(!live||live.stream!==stream){
+   stream?.getTracks().forEach(t=>t.stop());
+   await ctx?.close().catch(()=>{});
+  }
+ }
+});
+async function stopLive(){
+ opening=null;
+ const s=live;
+ if(!s){if(!closing)lockLive(false);liveState('Stopped');return;}
+ live=null;
+ if(s.record&&s.record.state!=='inactive')s.record.stop();
+ s.node.port.onmessage=null;s.source.disconnect();s.node.disconnect();s.gain.disconnect();
+ s.stream.getTracks().forEach(t=>t.stop());
+ s.dest.stream.getTracks().forEach(t=>t.stop());
+ $('stopLive').disabled=$('liveRec').disabled=$('liveRecStop').disabled=true;
+ closing=true;
+ // A fast block is cheap to finish. Drain it before allowing the next session,
+ // keeping the five WASM sessions warm. Cancel a stalled or heavy conversion.
+ const closed=s.ctx.close().catch(()=>{});
+ if(s.processing){
+  if(s.pipeline.fast)await Promise.race([Promise.all([s.processing,s.ahead]),new Promise(resolve=>setTimeout(resolve,550))]);
+  if(frontEnd?.current){frontEnd.close();frontEnd=null;}
+  if(pending.size)endWorker('Live conversion stopped');
+ }
+ await closed;
+ closing=false;
+ lockLive(false);liveState('Stopped');
+ if(!loaded){
+  pickerChanged=true;
+  $('activeVoice').textContent='Stopped · Start live reloads cached models';
+  starterStatus('Select Start live to reopen the cached voice.');
+ }
+}
+on('stopLive',stopLive);
+$('monitor').onchange=()=>{if(live)live.gain.gain.value=$('monitor').checked?1:0;};
+on('liveRec',()=>{
+ if(!live)throw Error('Start conversion');
+ const s=live,mr=new MediaRecorder(s.dest.stream),chunks=[],rate=loaded.config.sampleRate;
+ mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+ mr.onstop=async()=>{
+  try{
+   if(!chunks.length)throw Error('Recording was empty. Wait for audio before stopping.');
+   const blob=new Blob(chunks,{type:mr.mimeType}),a=await decode(blob,rate),b=wav(a.pcm,a.rate);
+   play('liveAudio',b);
+   await put('outputs',{id:uid(),name:'Live conversion '+date(Date.now()),blob:b,created:Date.now()});
+   await refreshOutputs();
+  }catch(e){msg(e.message);}
+  finally{if(live===s){$('liveRec').disabled=false;$('liveRecStop').disabled=true;}}
+ };
+ s.record=mr;mr.start(1000);
+ $('liveRec').disabled=true;$('liveRecStop').disabled=false;
+});
+on('liveRecStop',()=>{if(live?.record?.state==='recording')live.record.stop();});
 on('checkGpu',async()=>{if(!navigator.gpu)throw Error('WebGPU unavailable');const adapter=await navigator.gpu.requestAdapter();if(!adapter)throw Error('No WebGPU adapter');const t={format:'resonance-rvc-tail-v1',rvcVersion:'v2',sampleRate:40000,channels:1,kernel:1,weights:[.2,0]};const tail=await createTail(t);try{const a=new Float32Array(400).fill(.5),y=new Float32Array(400).fill(.3),before=await tail.run(a,400,y,0,true);await tail.run(a,400,y,.001);const after=await tail.run(a,400,y,0,true),s=await tail.checkpoint();const passed=Math.abs(before.audio[0]-Math.tanh(.1))<1e-5&&after.loss<before.loss&&s.step===1&&s.weights[0]!==.2;$('gpu').textContent=passed?'GPU kernel test passed':'GPU kernel test failed';$('deviceStats').textContent=pretty({gpuKernelTest:passed,adapter:adapter.info?.description||adapter.info?.architecture||'Not disclosed',fp16:adapter.features.has('shader-f16'),maxBufferSize:adapter.limits.maxBufferSize,maxStorageBufferBindingSize:adapter.limits.maxStorageBufferBindingSize,threads:navigator.hardwareConcurrency,storage:await navigator.storage.estimate(),opfs:!!navigator.storage.getDirectory,lossBefore:before.loss,lossAfter:after.loss,steps:s.step,note:'Synthetic numerical kernel test only, not pretrained RVC voice validation'});}finally{tail.dispose();}});
 on('persist',async()=>msg(await navigator.storage.persist()?'Persistent storage granted':'Persistence not granted by browser'));
-async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v7'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const m=await get('models','active');$('offline').textContent=`Cached application assets: ${n}/${items.length}. Model files: ${m?'stored locally':'not imported'}. Offline neural execution not validated.`;}catch(e){$('offline').textContent='Offline cache unavailable: '+e.message;}}
+async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v8'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
+ const fast=Object.values(graphs).every(([, ,digest])=>saved.has('asset:'+digest));
+ const rvc=!!(await get('models','active'));
+ $('offline').textContent=`Cached application assets ${n}/${items.length}. Fast live ${fast?'cached':'not yet cached'}. RVC ${rvc?'cached':'not yet cached'}.`;}catch(e){$('offline').textContent='Offline cache unavailable: '+e.message;}}
 refreshDataset().catch(e=>log(e.message));refreshVoices().catch(e=>log(e.message));refreshOutputs().catch(e=>log(e.message));listMics();checkOffline();

@@ -1,30 +1,42 @@
-# RESONANCE LIVE
-Experimental private browser RVC studio, replacing the previous MegaTTS3 research project in this repository. It is **not a completed custom-voice training release**: the GPU final-layer fitting kernel has passed a numerical test, but real pretrained RVC end-to-end training, voice fidelity, latency and 8 GB Chromebook suitability remain unverified.
+# Resonance Live
 
-## Run
-- Published target: https://tbenitz.github.io/MegaTTS-Voice-Cloning/
-- Build locally for development: `npm ci && npm test && npm run build`, then serve the `dist/` directory over HTTPS or localhost.
-- No backend, external inference API or personal-audio transfer. Runtime dependencies are bundled into the Pages build.
-- Open Live converter, confirm authorization and click **Load pretrained voice**. Choose the included Ampixa M01 or F01 voice; the app downloads the pinned ContentVec encoder and chosen generator (248 MB for the first voice, 58 MB for the other), checks SHA-256, caches in IndexedDB, and initializes a local session. Test by recording two seconds or choosing a short file. WebGPU is preferred; WASM CPU preview is an explicit fallback for short conversions. Actual voice quality and end-to-end GPU training remain unverified. On Model Manager, prepare the selected starter for experimental last-layer training, or import your own compatible models.
+[Open the live converter](https://tbenitz.github.io/MegaTTS-Voice-Cloning/)
 
-## Implemented
-Local audio decoding, quality statistics, originals/segments in IndexedDB, guided microphone recording, ONNX ContentVec and RVC graph import, waveform-F0 RMVPE option, non-neural autocorrelation alternative, worker inference, GPU final-convolution fitting, per-step persisted weights/Adam moments, held-out evaluation, retrieval index, custom adaptation export/import, file conversion, bounded microphone streaming and output recording, device test, app caching. The real M01 pretrained model passed a local WASM synthetic-signal forward test, producing a finite 48 kHz waveform. Actual speech fidelity, WebGPU inference and training are still **unverified**.
+Convert speech in Chrome with two English voices from the VCTK corpus, p226 and p231. Microphone audio, test files and recordings stay in the browser. Public model downloads are checked against SHA-256 digests and cached in IndexedDB.
 
-## Model contract
-See [architecture and verification](docs/architecture.md) and [splitter instructions](tools/README.md). Conventional RVC checkpoints must be exported to a compatible ONNX graph first. For experimental training, use the browser splitter or prepare `body.onnx` and `tail.json` using the development-time splitter. This is genuine last-layer adaptation only, not standard full RVC GAN training. The exported adaptation requires the exact frozen generator and encoder (not a standalone compatible PTH).
+## Start speaking
 
-## Safety and privacy
-Use only your own or authorized voice recordings. No remotely served inference, impersonation/authentication features, or telemetry. The browser cannot create a system virtual microphone.
+1. Use headphones. Confirm you have permission to use the audio and voices.
+2. Select **Male · VCTK p226** or **Female · VCTK p231**. Leave **Fast live · MeanVC2** and **Auto** selected.
+3. Press **Start live conversion**. Allow microphone access when Chrome prompts. The first run downloads about 74 MB of models plus the app runtime. Both voices use the same weights. No Python installation, API key, manual model download or ONNX conversion is needed.
+4. Speak when the monitor starts listening. Look for a signal on both meters. **Hear my converted voice** controls playback. **Record output** also works with playback muted. Saved takes appear in **File converter**.
+5. Stop to change voices or devices. If an older installation still shows the old two-second test, reopen or reload the page after the app update finishes. Model caches and recordings are separate from the service worker cache.
 
-## Pretrained model attribution
-- [Ampixa browser runtime](https://huggingface.co/ampixa/rvc-browser-runtime) — ContentVec, GPL-3.0.
-- [Ampixa Nepali RVC voices v1](https://huggingface.co/ampixa/nepali-rvc-voices-v1) — M01/F01, CC BY 4.0; anonymous IndicVoices-R dataset-derived voices.
-- Model URLs, exact sizes and SHA-256 fingerprints are pinned in src/model-assets.js. On devices without shader-f16 the stored FP16 values are promoted locally to FP32, increasing memory and storage. Pitch defaults to local DSP autocorrelation, so no separate neural pitch model is needed for the starter.
+## Picking a mode
 
-## v0.4 dynamic models and on-device converter
-English voices p226/p231 use the VCTK checkpoints from https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample (Apache-2.0) with SHA-256 verification and locally bundled MIT rvc-onnx-web 1.0.0. The converter runs in a dedicated worker, emits dynamic ONNX, and reads the native sample rate from the checkpoint. The Model Manager also accepts authorized local PTH inference files and exports ONNX. Build prerequisites: after npm ci, run npm install --no-save --package-lock=false rvc-onnx-web@1.0.0 fflate@0.8.2 before npm run build (CI does this). Nepali M01/F01 use publisher dynamic mixed-weight exports; FP32 promotion is retained for numerical stability. Hybrid backend now selectable; actual stage timings displayed. No actual English conversion, dynamic graph inference or Chromebook latency benchmark has been completed in this development session; these changes require validation. Some exported graphs may not support split training; ordinary inference is separate. No guarantee of real-time performance.
-## v0.5 recovery and imports
-Model changes stop active live capture; in-flight live inference is canceled by terminating the worker and rejecting pending requests. Stop / reset processing releases inference sessions; cached files and checkpoints are retained. Model Manager accepts exported ONNX directly, reuses ContentVec, inspects generator dimensions and sample-rate metadata, and can split converter graphs with auxiliary sr outputs and terminal Identity wrappers for experimental final-layer training. Quick test and live diagnostics report measured signal RMS; a near-zero output for a voiced input is an error rather than success. These are code-level fixes; English speech quality and real-time speed still require validation on actual models and hardware.
+| Mode | Use | Model data on first run |
+| --- | --- | --- |
+| Fast live | 16 kHz streaming conversion in 160 ms input blocks on WASM SIMD | 74 MB shared by both profiles |
+| RVC | 40 kHz English generator, adjustable pitch and optional retrieval. Choose WebGPU, hybrid or CPU | About 300 MB, then about 111 MB per additional voice |
 
-## v0.5.1 English export validation
-Pages build optionally exports only the two pinned public VCTK checkpoints through the official RVC PyTorch architecture at a pinned upstream revision. A development-only native ONNX Runtime test uses synthetic English speech and real ContentVec features at two input lengths; a model is published in the generated English manifest only after finite, non-silent waveform and duration checks pass. No user data enters CI. If export is unavailable, the app labels the local converter as experimental. Native validation is not a listening test or browser GPU benchmark. See tools/export_english.py and deployment logs. Cached user recordings remain untouched.
+**Block load** estimates processing demand against the incoming audio interval. At sustained loads above 100%, the device cannot keep up. Close other busy tabs, try **Fastest**, or use **Quick voice test** or **File converter** for a complete recording. For occasional playback gaps, choose **Smooth** to add a little more buffering. Choose **Short** for less delay on faster devices. Playback starts after the model has enough context and the output queue fills. The block size and processing time are both shorter than full microphone-to-headphone latency.
+
+If an input meter is quiet, check Chrome's microphone permission and the selected device. If the output meter moves but you hear nothing, enable monitoring and check Chrome's playback device and tab mute. The browser can play and record audio in this tab. It cannot create a system-wide virtual microphone for other apps.
+
+**Quick voice test** supports microphone and file comparisons. Short clips work. The historical 512-frame RVC graph computed 5.12 seconds at a time even with a short padded input. Both current English RVC exports accept variable lengths. The deployment checks them on 240, 400 and 800 ms speech fixtures.
+
+## Custom RVC models
+
+Open **Model manager** to load a compatible ONNX generator or try the experimental local converter for a pitch-enabled RVC v2 inference PTH. Use **Load converted voice** for its in-memory result. Use **Load ONNX for voice test** to reopen a saved generator. The built-in RVC choices use separately verified exports. The app never silently substitutes a locally converted checkpoint for them.
+
+The training studio is an experimental WebGPU final-convolution adaptation of RVC. It does not implement full adversarial training or adapt the Fast live model. Saved adaptations require their matching base graph and encoder. Back up important recordings before clearing browser data.
+
+## Development and sources
+
+Run `npm ci`, `npm test` and `npm run build`. For the complete streaming package, run `node tools/stream-pack.mjs` and `node --test tests/*.integration.mjs`. Serve the generated directory with `python3 -m http.server 8080 --directory dist` and open localhost. The Pages workflow additionally generates the two large RVC ONNX files under Python 3.12. It stops publication if either export fails verification.
+
+- [Streaming implementation and tests](docs/streaming.md)
+- [English preset sources, licenses and reproduction](docs/presets.md)
+- [RVC and training architecture](docs/architecture.md) and [splitter instructions](tools/README.md)
+- [MeanVC2 ONNX graphs](https://huggingface.co/kiarina/MeanVC2-ONNX/tree/2db97430c6e315a819daa30e255e14615205a3d1) from ASLP@NPU, exported by kiarina. The conversion graphs use Apache 2.0. The build includes their notice and license files.
+- [Nekochu English RVC checkpoints](https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample) under Apache 2.0, with [Ampixa ContentVec](https://huggingface.co/ampixa/rvc-browser-runtime) under GPL-3.0.

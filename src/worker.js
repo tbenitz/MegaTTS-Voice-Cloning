@@ -1,3 +1,4 @@
+import {StreamModel,BLOCK} from './stream-model.js';
 import {RVC} from './rvc.js';
 import {get,put} from './store.js';
 let rvc=null,stop=false,training=false;
@@ -5,7 +6,23 @@ const reply=(id,data,transfer=[])=>postMessage({id,data},transfer);
 self.onmessage=async({data:m})=>{
  try{
  if(m.type==='stop'){stop=true;return;}
- if(m.type==='init'){await rvc?.dispose();rvc=new RVC();reply(m.id,await rvc.init(m.options));}
+ if(m.type==='init'){
+   if(m.options.backend==='stream'&&rvc instanceof StreamModel){
+     await rvc.setVoice(m.options.embedding);
+     reply(m.id,{engine:'MeanVC2',provider:'WASM SIMD',reused:true});
+     return;
+   }
+   await rvc?.dispose();
+   const fast=m.options.backend==='stream';
+   rvc=fast?new StreamModel():new RVC();
+   const status=await rvc.init(m.options);
+   if(fast){
+     const warm=Float32Array.from({length:BLOCK},(_,i)=>.08*Math.sin(i*.07));
+     for(let i=0;i<4;i++)await rvc.convert(warm,{stream:true,steps:1});
+     rvc.reset();
+   }
+   reply(m.id,status);
+ }
  else if(m.type==='convert'){if(training)throw Error('Training is active');if(!rvc)throw Error('Load models first');const result=await rvc.convert(m.pcm,m.options);reply(m.id,result,[result.pcm.buffer]);}
  else if(m.type==='train'){
   if(training)throw Error('Training already active');if(!rvc?.tail)throw Error('Load split-generator models first');training=true;stop=false;const {ids,validation,epochs,lr,project,beginEpoch=0,beginBatch=0,cacheKey}=m.options;

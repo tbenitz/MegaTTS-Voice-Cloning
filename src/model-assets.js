@@ -1,16 +1,7 @@
 // Optional static model downloads. No audio, text, or trained weights are transmitted.
 import {hash} from './dsp.js';
 export const MODEL_PACK={
- contentvec:{url:'https://huggingface.co/ampixa/rvc-browser-runtime/resolve/ed5bd2abe148838c211d6339d2594272e97f8234/contentvec.fp16.onnx',bytes:189437475,sha256:'205d92e4dea32ba9f309608e05209c01f0f8e35ed927c6d80ac98464e91cca83',license:'GPL-3.0'},
- generator:{url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/45908909e0e1b01ae45c8254ef939045d221b510/browser/ne_rvc_m01.512.fp16.onnx',bytes:58180914,sha256:'992fdea367d17036db7cf9b7a9250b2ed4d51454600523869e8fd49be069c222',license:'CC-BY-4.0'},
- female:{url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/45908909e0e1b01ae45c8254ef939045d221b510/browser/ne_rvc_f01.512.fp16.onnx',bytes:58180914,sha256:'130037d43ef75cea3a241df43b1113b477fb8d9fad6310fb3bde95e99c749ad0',license:'CC-BY-4.0'},
- config:{version:'v2',sampleRate:48000,speaker:0,fixedFrames:512}
-};
-export const EXTRA_VOICES={
- en_m:{source:'VCTK p226 — English male',format:'pth',url:'https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/M/p226/Mp226.pth',sha256:'3c4c2e8ea977d7c08793126aace4baa47028b4c1bf7cd46ae5a9c359b0216693',maxBytes:64000000,license:'Apache-2.0'},
- en_f:{source:'VCTK p231 — English female',format:'pth',url:'https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/F/p231/Fp231.pth',sha256:'26d3c122a6429a0a1925cb12098408b9d41967089e08098b95a7b4f593e2e372',maxBytes:64000000,license:'Apache-2.0'},
- male:{source:'Ampixa Nepali M01 dynamic',format:'onnx',url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/f9b5822/browser-dynamic-v1/models/ne_rvc_m01.dynamic.mixed.onnx',sha256:'87cea3cee314e0e62b1538394f3ce7e21f73fbd61e8464065abd83fc1dd77755',maxBytes:65000000,license:'CC-BY-4.0'},
- female:{source:'Ampixa Nepali F01 dynamic',format:'onnx',url:'https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/f9b5822/browser-dynamic-v1/models/ne_rvc_f01.dynamic.mixed.onnx',sha256:'00390aeed46c63ce9929c6cb2b01a379fd5cf27c65940e7e612c2e8c40e6c98f',maxBytes:65000000,license:'CC-BY-4.0'}
+ contentvec:{url:'https://huggingface.co/ampixa/rvc-browser-runtime/resolve/ed5bd2abe148838c211d6339d2594272e97f8234/contentvec.fp16.onnx',bytes:189437475,sha256:'205d92e4dea32ba9f309608e05209c01f0f8e35ed927c6d80ac98464e91cca83',license:'GPL-3.0'}
 };
 export async function downloadAsset(asset,signal,onProgress){
  const r=await fetch(asset.url,{signal,credentials:'omit',referrerPolicy:'no-referrer'});if(!r.ok)throw Error('Model download failed: HTTP '+r.status);
@@ -81,6 +72,8 @@ export async function getVerifiedEnglish(selection,signal){
  if(!['en_m','en_f'].includes(selection))return null;
  try{const root=new URL('../models/english/',import.meta.url);const r=await fetch(new URL('manifest.json',root),{signal,cache:'no-cache'});if(!r.ok)return null;const entry=(await r.json())[selection];
  if(!entry||entry.file!==selection+'.onnx'||!Number.isInteger(entry.bytes)||entry.bytes<1||entry.bytes>200000000||!/^([a-f0-9]{64})$/.test(entry.sha256)||![32000,40000,48000].includes(entry.sampleRate)||entry.fixedFrames!==0||!Array.isArray(entry.tests)||entry.tests.length<2)return null;
- return {...entry,url:new URL(entry.file,root).href,format:'onnx',source:EXTRA_VOICES[selection].source+' (official export)'};
+ if(![24,40,80].every(n=>entry.tests.some(t=>t.frames===n&&t.samples===n*entry.sampleRate/100&&
+   Number.isFinite(t.rms)&&t.rms>=.0001&&Number.isFinite(t.peak)&&t.peak>=.001)))return null;
+ return {...entry,url:new URL(entry.file,root).href,format:'onnx'};
  }catch(e){if(signal?.aborted)throw e;return null;}
 }

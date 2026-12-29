@@ -62,6 +62,10 @@ jobs:
           PY
           mkdir -p dist/models/english
           cp .english-models/{manifest.json,en_m.onnx,en_f.onnx} dist/models/english/
+      - name: Package and test the streaming voices in ONNX Runtime Web
+        run: |
+          node tools/stream-pack.mjs
+          node --test tests/stream.integration.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
