@@ -72,6 +72,15 @@ export async function inspectGenerator(blob,fallbackRate=40000){
  const srOutput=g.output.find(v=>v.name==='sr');let sr=0;
  if(srOutput){const byOut=new Map(g.node.flatMap(n=>n.output.map(o=>[o,n])));let name=srOutput.name;const visited=new Set();while(byOut.get(name)?.opType==='Identity'&&!visited.has(name)){visited.add(name);name=byOut.get(name).input[0];}
  const t=g.initializer.find(t=>t.name===name)??byOut.get(name)?.attribute?.find(a=>a.name==='value')?.t;if(t){if(t.int64Data?.length)sr=Number(t.int64Data[0]);else if(t.int32Data?.length)sr=Number(t.int32Data[0]);else if(t.rawData?.length>=8&&t.dataType===7)sr=Number(new DataView(t.rawData.buffer,t.rawData.byteOffset,t.rawData.byteLength).getBigInt64(0,true));}}
- const sampleRate=sr||Number(fallbackRate);if(![32000,40000,48000].includes(sampleRate))throw Error('Select the original checkpoint sample rate (32/40/48 kHz)');
+ if(!sr){const meta=m.metadataProps?.find(p=>p.key==='sample_rate');if(meta)sr=Number(meta.value)||0;}const sampleRate=sr||Number(fallbackRate);if(![32000,40000,48000].includes(sampleRate))throw Error('Select the original checkpoint sample rate (32/40/48 kHz)');
  return {version:width===768?'v2':'v1',sampleRate,speaker:0,fixedFrames:frames,rateDetected:!!sr};
+}
+
+// These files exist only if the development-time official export passed speech checks.
+export async function getVerifiedEnglish(selection,signal){
+ if(!['en_m','en_f'].includes(selection))return null;
+ try{const root=new URL('../models/english/',import.meta.url);const r=await fetch(new URL('manifest.json',root),{signal,cache:'no-cache'});if(!r.ok)return null;const entry=(await r.json())[selection];
+ if(!entry||entry.file!==selection+'.onnx'||!Number.isInteger(entry.bytes)||entry.bytes<1||entry.bytes>200000000||!/^([a-f0-9]{64})$/.test(entry.sha256)||![32000,40000,48000].includes(entry.sampleRate)||entry.fixedFrames!==0||!Array.isArray(entry.tests)||entry.tests.length<2)return null;
+ return {...entry,url:new URL(entry.file,root).href,format:'onnx',source:EXTRA_VOICES[selection].source+' (official export)'};
+ }catch(e){if(signal?.aborted)throw e;return null;}
 }

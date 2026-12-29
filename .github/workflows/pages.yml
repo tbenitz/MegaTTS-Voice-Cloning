@@ -24,6 +24,36 @@ jobs:
       - run: npm test
       - run: python -m py_compile tools/split_rvc.py
       - run: npm run build
+      - run: node --test tests/onnx-import.integration.mjs
+      - name: Cache validated English model exports
+        id: english-cache
+        uses: actions/cache@v4
+        with:
+          path: .english-models
+          key: english-official-rvc-v1-${{ hashFiles('tools/export_english.py') }}
+      - name: Prepare official English model exports (public weights only)
+        if: steps.english-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          python3 -m venv .export-venv
+          .export-venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          .export-venv/bin/pip install numpy==1.26.4 scipy==1.13.1 onnx==1.17.0 onnxruntime==1.23.2
+          git clone --filter=blob:none --no-checkout https://github.com/RVC-Project/Retrieval-based-Voice-Conversion.git /tmp/rvc-official
+          git -C /tmp/rvc-official checkout 7b284a634667c34103eaaeed972b48ccdb4b893e
+          command -v espeak-ng || (sudo apt-get update -qq && sudo apt-get install -y espeak-ng)
+          PYTHONPATH=/tmp/rvc-official .export-venv/bin/python tools/export_english.py .english-models
+      - name: Include only verified English exports
+        run: |
+          mkdir -p dist/models/english
+          if [ -f .english-models/manifest.json ]; then
+            cp .english-models/manifest.json dist/models/english/
+            for voice in en_m en_f; do
+              if [ -f .english-models/$voice.onnx ]; then cp .english-models/$voice.onnx dist/models/english/; fi
+            done
+          else
+            echo '{}' > dist/models/english/manifest.json
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
