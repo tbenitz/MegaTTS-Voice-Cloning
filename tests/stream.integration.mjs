@@ -41,11 +41,30 @@ test('Studio loads full precision graphs and runs four synthesis steps',async()=
   for(const [name,[file]] of Object.entries(studioGraphs))
     pack[name]=new Blob([await readFile('dist/models/stream/'+file)]);
   try{
-    await model.init({graphs:pack,embedding:catalog.p294.embedding});
+    await model.init({graphs:pack,embedding:catalog.ike.embedding,adapter:catalog.ike.adapter});
     const speech=Float32Array.from({length:2*BLOCK},(_,i)=>.20*Math.sin(i*Math.PI/60));
     const clip=await model.convert(speech,{steps:4});
     assert.equal(clip.pcm.length,speech.length);
     assert.ok(clip.outputStats.peak>.001&&clip.outputStats.peak<=1);
-    await assert.rejects(model.convert(speech,{steps:5}),/Invalid flow/);
+    await assert.rejects(model.convert(speech,{steps:9}),/Invalid flow/);
   }finally{await model.dispose();}
+});
+
+test('trained profiles run on Compact including higher step counts and clear on voice change',async()=>{
+ const {catalog}=await import('../dist/src/catalog.js');
+ const model=new StreamModel(),pack={};
+ for(const [name,[file]] of Object.entries(graphs))
+  pack[name]=new Blob([await readFile('dist/models/stream/'+file)]);
+ const input=Float32Array.from({length:BLOCK},(_,i)=>.16*Math.sin(i*Math.PI/50));
+ try{
+  await model.init({graphs:pack,embedding:catalog.queen.embedding,adapter:catalog.queen.adapter});
+  for(const [i,v] of Object.values(catalog).filter(v=>v.synthetic).entries()){
+   await model.setVoice(v.embedding,v.adapter);
+   assert.equal(!!model.weights,!!v.adapter);
+   const r=await model.convert(input,{stream:true,steps:[8,6,2,1][i]??1});
+   assert.ok(r.pcm.every(Number.isFinite)&&r.outputStats.peak>0);
+  }
+  await model.setVoice(catalog.en_f.embedding);
+  assert.equal(model.weights,null);
+ }finally{await model.dispose();}
 });

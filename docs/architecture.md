@@ -38,8 +38,8 @@ Checkpoint metadata includes actual weights and Adam moments, completed steps, e
 
 ## Current English RVC exports
 
-The release workflow exports pitch-enabled p226 and p231 checkpoints through the pinned RVC architecture. The exporter preserves symbolic attention dimensions and compares its helpers against upstream before tracing. It verifies model sizes, SHA-256 checksums and finite non-silent 40 kHz results for both voices before publication. A deployment failure leaves the preceding Pages build in place.
+The release workflow exports ten pitch-enabled English VCTK checkpoints through the pinned RVC architecture. The exporter preserves symbolic attention dimensions and compares its helpers against upstream before tracing. It verifies model sizes, SHA-256 checksums and finite non-silent 40 kHz results for all ten voices before publication. A deployment failure leaves the preceding Pages build in place.
 
 The two generators accept variable frame counts. Legacy fixed-size imports still pad internally and trim output. The earlier Nepali starter used 512 frames at 100 Hz and spent 5.12 seconds of model work per call. It imposed no corresponding minimum on microphone speech.
 
-Headless Chromium with WASM CPU and the promoted ContentVec model ran both English voices at 240, 400 and 800 ms, producing 9,600, 16,000 and 32,000 finite samples respectively. The CPU RVC path was much slower than real time. Physical GPU speed, speech fidelity and final-layer adaptation still need evaluation on target devices.
+Headless Chromium with WASM CPU and the promoted ContentVec model ran the original two English voices at 240, 400 and 800 ms, producing 9,600, 16,000 and 32,000 finite samples respectively. The CPU RVC path was much slower than real time. Physical GPU speed, speech fidelity and final-layer adaptation still need evaluation on target devices.

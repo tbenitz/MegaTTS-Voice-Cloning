@@ -51,3 +51,18 @@ summary{cursor:pointer}
 @media(min-width:1131px){.choose{grid-template-columns:minmax(0,1.5fr) minmax(175px,1.25fr) minmax(125px,.95fr) minmax(125px,1fr) auto}}
 @media(max-width:1130px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){.filters,.profileOptions{grid-template-columns:minmax(0,1fr)}}
+.tool{background:var(--surface);border:1px solid var(--line);border-radius:12px;margin:12px 0;min-width:0;overflow-wrap:anywhere}
+.tool>summary{padding:15px 18px;font-weight:600}
+.tool[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
+#profileForm{padding:0 18px 12px}
+#profileForm:not([open]){padding-bottom:0}
+#profileForm>summary{margin-inline:-18px}
+#fitProgress{width:min(100%,280px);accent-color:var(--accent)}
+#fitStatus{margin-top:12px;color:var(--accent);font-size:13px;overflow-wrap:anywhere}
+.rvcRow{display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end}
+.rvcRow button{margin-bottom:4px}
+#voices label,#live label,.tool .grid>*{min-width:0}
+#voices .row h2{margin:0}
+#adaptControl input{padding:0;accent-color:var(--accent)}
+#help p{max-width:85ch}
+@media(max-width:650px){.rvcRow{grid-template-columns:minmax(0,1fr)}nav{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}nav button{white-space:normal;padding:7px 3px;text-align:center;font-size:12px}#voices .panel{padding:14px}.tool .item{flex-wrap:wrap}.item .actions{flex-wrap:wrap}.tool canvas{max-width:100%}}

@@ -35,7 +35,7 @@ jobs:
           key: english-official-rvc-v2-${{ hashFiles('tools/export_english.py') }}
       - name: Prepare official English model exports (public weights only)
         if: steps.english-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 12
+        timeout-minutes: 25
         run: |
           python -m venv .export-venv
           .export-venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
@@ -44,24 +44,30 @@ jobs:
           git -C /tmp/rvc-official checkout 7b284a634667c34103eaaeed972b48ccdb4b893e
           command -v espeak-ng || (sudo apt-get update -qq && sudo apt-get install -y espeak-ng)
           PYTHONPATH=/tmp/rvc-official .export-venv/bin/python tools/export_english.py .english-models
-      - name: Require both verified English voices, including on cache hits
+      - name: Require all ten verified English voices, including on cache hits
         run: |
           python - <<'PY'
           import hashlib, json, pathlib
           root = pathlib.Path(".english-models")
           manifest = json.loads((root / "manifest.json").read_text())
-          for voice in ("en_m", "en_f"):
+          voices = ("en_m", "en_f", "p238", "p249", "p262", "p280", "p323", "p340", "p274", "p311")
+          if set(manifest) != set(voices):
+              raise SystemExit("Unexpected English voice manifest")
+          import shutil
+          target = pathlib.Path("dist/models/english")
+          target.mkdir(parents=True, exist_ok=True)
+          for voice in voices:
               entry = manifest[voice]
               model = root / (voice + ".onnx")
               with model.open("rb") as f:
                   digest = hashlib.file_digest(f, "sha256").hexdigest()
               if (entry["file"] != model.name or entry["sha256"] != digest or
                       entry["bytes"] != model.stat().st_size or entry["fixedFrames"] != 0 or
-                      len(entry["tests"]) < 2):
+                      entry["sampleRate"] != 40000 or {t["frames"] for t in entry["tests"]} != {24, 40, 80}):
                   raise SystemExit(f"Invalid English model or manifest for {voice}")
+              shutil.copyfile(model, target / model.name)
+          shutil.copyfile(root / "manifest.json", target / "manifest.json")
           PY
-          mkdir -p dist/models/english
-          cp .english-models/{manifest.json,en_m.onnx,en_f.onnx} dist/models/english/
       - name: Package and test the streaming voices in ONNX Runtime Web
         run: |
           node tools/stream-pack.mjs

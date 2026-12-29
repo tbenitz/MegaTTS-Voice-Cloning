@@ -7,12 +7,13 @@ import {graphs,studioGraphs} from '../src/stream-assets.js';
 test('English profiles have distinct vectors and traceable reference clips',()=>{
  const records=JSON.parse(readFileSync('tools/english-sources.json','utf8'));
  const rows=Object.values(catalog);
- assert.equal(rows.length,188);
+ assert.equal(rows.length,197);
  assert.equal(records.length,186);
  assert.equal(new Set(rows.map(v=>Array.from(v.embedding).join(','))).size,rows.length);
  for(const [id,v] of Object.entries(catalog)){
   assert.equal(v.embedding.length,256);
   assert.ok(v.embedding.every(Number.isFinite));
+  if(v.synthetic)continue;
   if(id.startsWith('en_'))continue;
   const recording=records.find(r=>r.id===id);
   assert.equal(recording.gender,v.gender==='Unspecified'?'':v.gender[0]);

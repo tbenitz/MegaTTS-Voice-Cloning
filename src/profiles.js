@@ -1,3 +1,4 @@
+import {validateAdapter} from './projection.js';
 // MeanVC2 expects the speaker encoder's raw 256 floats, including their scale.
 export const PROFILE_PREFIX='fast-profile:';
 const FORMAT='resonance-meanvc2-v1';
@@ -13,7 +14,17 @@ export function profile(name,embedding){
 
 export function readProfile(data){
   if(data?.format!==FORMAT)throw Error('Choose a Fast live profile exported from Voice library.');
-  return profile(data.name,data.embedding);
+  const v=profile(data.name,data.embedding);
+  if(data.adapter){
+    v.adapter=validateAdapter(data.adapter);
+    const m=data.metrics;
+    if(m&&['baseline','best','epoch','updates','seconds','trainFrames','testFrames'].every(k=>
+        Number.isFinite(m[k])&&m[k]>0&&m[k]<=100000)&&m.best<m.baseline&&m.epoch<=m.updates){
+      const {baseline,best,epoch,updates,seconds,trainFrames,testFrames}=m;
+      v.metrics={baseline,best,epoch,updates,seconds,trainFrames,testFrames};
+    }
+  }
+  return v;
 }
 
 // Score 20 ms frames by energy after DC removal. Keep a contiguous phrase,

@@ -27,10 +27,30 @@ The script verifies the pinned encoder and both recordings against SHA-256 diges
 
 ## Additional English profiles in 0.8
 
-The Fast live selector offers **188 English speaker profiles**. The original p226 and p231 remain available for RVC too. Each new entry provides a reference vector for the shared MeanVC2 engine. The app includes no original reference audio. The preview converts an original test sentence synthesized with FFmpeg's Flite filter and the SLT voice. Reference accent labels describe the source speakers, and conversion can preserve the user's own pronunciation.
+The 0.8 Fast live selector offered **188 English speaker profiles**. The original p226 and p231 remain available for RVC too. Each new entry provides a reference vector for the shared MeanVC2 engine. The app includes no original reference audio. The preview converts an original test sentence synthesized with FFmpeg's Flite filter and the SLT voice. Reference accent labels describe the source speakers, and conversion can preserve the user's own pronunciation.
 
 - The other 106 VCTK vectors come from the same [pinned ten-second list](https://huggingface.co/datasets/yfyeung/vctk/blob/e5deca7f6958fff75836228e9005e6bb703a6bc7/VCTK_10s.tsv) as the original pair. VCTK attribution and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) appear above. Gender and accent categories follow the [VCTK speaker table](https://huggingface.co/NeuML/vctk-vits-onnx). Missing accent categories are labeled unspecified. The [p376 entry](https://github.com/CODEJIN/HierSpeech/blob/master/Pattern_Generator.py) is listed as male.
 - The 80 LibriSpeech profiles use one English reading per speaker from the dev-clean and test-clean splits, trimmed to at most eight seconds. Credits to Vassil Panayotov, Guoguo Chen, Daniel Povey, Sanjeev Khudanpur and the LibriVox readers. [LibriSpeech ASR corpus, OpenSLR 12](https://www.openslr.org/12/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Speaker codes correspond to the corpus reader IDs. The gender labels come from SPEAKERS.TXT. No accent has been inferred.
 - [The source manifest](../tools/english-sources.json) records the file, SHA-256, start sample and sample count for each additional vector. The [library module](../src/english-library.js) stores those vectors as base64 little-endian float32. Keep these credits with redistributions. Use synthetic voices responsibly and never imply the readers endorsed the app or said the generated words.
 
 To rebuild the additional profiles, install the dependencies above plus SoundFile. Extract the two clean splits linked above into the cache folder, leaving the LibriSpeech directory structure intact. Run `python tools/make_library.py /path/to/cache`. The script downloads missing VCTK references and the pinned encoder. Neither this process nor the audio datasets are required on the user's device.
+
+## Version 0.9 collections
+
+The picker has 197 Fast live choices including the 188 original profiles. The nine additions below are synthetic interpretations. Always identify generated audio as synthetic. They carry no endorsement and should never be represented as authentic recordings. No source audio is packaged.
+
+| Synthetic voice | Reference on Wikimedia Commons | 7-second passage starts in seconds | Training interval in seconds |
+| --- | --- | --- | --- |
+| Dwight Eisenhower | [Farewell address](https://commons.wikimedia.org/wiki/File:Eisenhower_farewell_address.ogg) | 45, 105, 175, 215 | 0–120 |
+| Ronald Reagan | [1989 farewell address](https://commons.wikimedia.org/wiki/File:Ronald_Reagan_Farewell_Address_January_11_1989.ogv) | 55, 95, 145, 190 | 40–160 |
+| John F. Kennedy | [Inaugural address](https://commons.wikimedia.org/wiki/File:JFK_inaugural_address.ogg) | 56, 111, 183, 242 | 70–190 |
+| Franklin D. Roosevelt | [Infamy speech](https://commons.wikimedia.org/wiki/File:Roosevelt_Infamy.ogg) | 0, 8, 16 using 8-second passages | Profile only |
+| Stuart Queen | [The Big Picture, program introduction](https://commons.wikimedia.org/wiki/File:The_Big_Picture_Number_1.ogv) from the US Army Audiovisual Center | 38, 53, 71, 88 | 37–101 |
+
+The sources above are archival US government broadcasts. The vectors use the same encoder as the original library. Each passage was decoded as mono at 16 kHz, centered and leveled toward RMS 0.08 with a peak limit of 0.95. Unit vectors were averaged and rescaled to their mean norm. The four longer sources also used the [Fast live trainer](streaming.md) for 32 WebGPU updates. For distribution the 40,960 matrix entries are rounded to signed 8-bit values with a per-model scale. The 80 biases retain full precision. Each adapter module includes validation results before and after packing. The slider controls how strongly to apply it.
+
+The four kid-style characters are original synthetic effects using resampled adult reference speech from the credited VCTK set. Pip uses p225_011 at 1.25×, Scout uses p228_003 at 1.32×, Dex uses p227_011 at 1.40× and Pebble uses p233_003 at 1.36×. The first seven seconds after resampling provide the speaker reference. The model still follows the user's rhythm and can retain aspects of the user's pitch.
+
+## Trained RVC choices
+
+The separate 40 kHz RVC engine has ten pitch-enabled VCTK generators from [Nekochu's RVC-VCTK collection](https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/tree/005c2f948ee9dafd7e3aa7f261b4c3a24beebeef) under Apache 2.0. The list is p226, p231, p238, p249, p262, p280, p323, p340, p274 and p311. Each is an independent v2 checkpoint marked 250 epochs. The [exporter](../tools/export_english.py) pins each original hash, exports ONNX with dynamic time and packs large generator weights as FP16 constants with FP32 computation. The workflow checks speech at 24, 40 and 80 frames for each export. Selecting the same speaker with Fast live uses their VCTK profile on MeanVC2.

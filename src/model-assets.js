@@ -68,8 +68,9 @@ export async function inspectGenerator(blob,fallbackRate=40000){
 }
 
 // These files exist only if the development-time official export passed speech checks.
+export const RVC_IDS=['en_m','en_f','p238','p249','p262','p280','p323','p340','p274','p311'];
 export async function getVerifiedEnglish(selection,signal){
- if(!['en_m','en_f'].includes(selection))return null;
+ if(!RVC_IDS.includes(selection))return null;
  try{const root=new URL('../models/english/',import.meta.url);const r=await fetch(new URL('manifest.json',root),{signal,cache:'no-cache'});if(!r.ok)return null;const entry=(await r.json())[selection];
  if(!entry||entry.file!==selection+'.onnx'||!Number.isInteger(entry.bytes)||entry.bytes<1||entry.bytes>200000000||!/^([a-f0-9]{64})$/.test(entry.sha256)||![32000,40000,48000].includes(entry.sampleRate)||entry.fixedFrames!==0||!Array.isArray(entry.tests)||entry.tests.length<2)return null;
  if(![24,40,80].every(n=>entry.tests.some(t=>t.frames===n&&t.samples===n*entry.sampleRate/100&&

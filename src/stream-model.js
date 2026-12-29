@@ -1,5 +1,6 @@
 // MeanVC2 120+40 ms streaming inference. JS implementation of the graph contract
 // documented by ASLP-lab and kiarina/meanvc2_onnx. See docs/streaming.md.
+import {exposeProjection,HIDDEN,correctMel,validateAdapter} from './projection.js';
 import {deadline,selectVocoder} from './acceleration.js';
 import {concat} from './dsp.js';
 import {signalStats} from './rvc.js';
@@ -32,7 +33,7 @@ export function joinWave(wave, tail) {
 }
 
 export class StreamModel {
-  async init({graphs,embedding,encoderOnly=false}) {
+  async init({graphs,embedding,encoderOnly=false,adapter=null,trainingOnly=false}) {
     const ort=await import('../runtime/ort.wasm.min.mjs');
     ort.env.wasm.numThreads=1;
     ort.env.wasm.wasmPaths=new URL('../runtime/',import.meta.url).href;
@@ -42,10 +43,12 @@ export class StreamModel {
     const started=performance.now();
     try{
       for(const name of encoderOnly?['fbank','asr']:['gtm','fbank','asr','dit','vocos']){
-        const data=new Uint8Array(await graphs[name].arrayBuffer());
+        if(trainingOnly&&name==='vocos')continue;
+        let data=new Uint8Array(await graphs[name].arrayBuffer());
+        if(name==='dit')data=await exposeProjection(data);
         this.sessions[name]=await ort.InferenceSession.create(data,{executionProviders:['wasm']});
       }
-      if(encoderOnly)this.reset();else await this.setVoice(embedding);
+      if(encoderOnly)this.reset();else await this.setVoice(embedding,adapter);
       return {initMs:performance.now()-started,engine:'MeanVC2',provider:'WASM SIMD',rate:16000};
     }catch(e){await this.dispose();throw e;}
   }
@@ -93,7 +96,8 @@ export class StreamModel {
     this.probes?.push({mel,count,wav,ms:performance.now()-start});
     return wav;
   }
-  async setVoice(embedding){
+  async setVoice(embedding,adapter=null){
+    this.weights=adapter?Float32Array.from(validateAdapter(adapter).weights):null;
     if(embedding.length!==256||!embedding.every(Number.isFinite))throw Error('Invalid speaker profile');
     this.spk=Float32Array.from(embedding);
     this.memory=await this.run('gtm',{spks:this.float(this.spk,[1,256])});
@@ -158,6 +162,7 @@ export class StreamModel {
     }
     if(this.noiseTail)x.set(this.noiseTail);
     this.noiseTail=x.slice(-4*80);
+    let hidden;
     for(let step=0;step<steps;step++){
       const inputs={
         cond:this.float(cond,[1,16,256]),spks:this.float(this.spk,[1,256]),
@@ -167,10 +172,16 @@ export class StreamModel {
       };
       keys.forEach((key,i)=>{inputs[key]=this.float(this.kv[i],[1,2,this.kv[i].length/128,64]);});
       const out=await this.run('dit',inputs);
+      if(step===0)hidden=out[HIDDEN];
       for(let i=0;i<x.length;i++)x[i]-=out.u[i]/steps;
       if(step===steps-1)this.kv=keys.map(key=>out['new_'+key]);
     }
     this.position+=12;
+    if(this.collect){
+      this.collect(x,hidden);
+      return zeros(0);
+    }
+    correctMel(x,hidden,this.weights,this.strength);
     // Reuse the last two mel frames, then blend the 10 ms waveform overlap.
     const count=this.lastMel?14:12;
     const mel=zeros(count*80);
@@ -199,11 +210,12 @@ export class StreamModel {
     }
     return {pcm:parts.length===1?parts[0]:concat(parts),encoderMs};
   }
-  async convert(audio,{stream=false,reset=false,steps=2,encoded=null}={}){
+  async convert(audio,{stream=false,reset=false,steps=2,encoded=null,strength=1}={}){
     const start=performance.now();
     if(!stream||reset)this.reset();
+    this.strength=Math.min(1,Math.max(0,strength));
     if(stream&&audio.length!==BLOCK)throw Error('Expected a 160 ms live block');
-    if(![1,2,3,4].includes(steps))throw Error('Invalid flow step count');
+    if(!Number.isInteger(steps)||steps<1||steps>8)throw Error('Invalid flow step count');
     const inputStats=signalStats(audio);
     const silence=inputStats.peak<0.0005;
     let encoderMs=0,pcm;

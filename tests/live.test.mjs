@@ -152,3 +152,15 @@ test('Ultra sheds work on backlog and can recover when the queue clears',async()
   assert.deepEqual(steps.slice(0,2),[4,1]);
   assert.equal(steps.at(-1),4);
 });
+
+test('8-step ceiling ramps up through valid intermediate steps and recovers on a backlog',async()=>{
+  const steps=[];
+  const pipeline=new LivePipeline({backend:'stream'},16000,.16,'8',async(pcm,opts)=>{
+    steps.push(opts.steps);
+    return {pcm,rate:16000,encoderMs:0,inputStats:{rms:.1},outputStats:{peak:.2}};
+  });
+  const pcm=new Float32Array(BLOCK);
+  for(let i=0;i<55;i++)await pipeline.process({pcm});
+  await pipeline.process({pcm},3);
+  assert.deepEqual([...new Set(steps)],[4,5,6,7,8,1]);
+});

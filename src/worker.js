@@ -8,7 +8,7 @@ self.onmessage=async({data:m})=>{
  if(m.type==='stop'){stop=true;return;}
  if(m.type==='init'){
    if(m.options.backend==='stream'&&rvc instanceof StreamModel){
-     await rvc.setVoice(m.options.embedding);
+     await rvc.setVoice(m.options.embedding,m.options.adapter);
      const status=await rvc.warmup(m.options.graphs.vocos,m.options.acceleration);
      reply(m.id,{engine:'MeanVC2',...status,reused:true});
      return;

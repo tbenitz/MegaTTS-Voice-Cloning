@@ -19,8 +19,16 @@ from rvc.lib.infer_pack.models_onnx import SynthesizerTrnMsNSFsidM
 VOICE_SOURCES = {
     "en_m": ("M/p226/Mp226.pth", "3c4c2e8ea977d7c08793126aace4baa47028b4c1bf7cd46ae5a9c359b0216693"),
     "en_f": ("F/p231/Fp231.pth", "26d3c122a6429a0a1925cb12098408b9d41967089e08098b95a7b4f593e2e372"),
+    "p238": ("F/p238/Fp238.pth", "4f058f4e4703f66ab37d0f728b5fcc2c035b8a7744189d062e86dddbc2f79b30"),
+    "p249": ("F/p249/Fp249.pth", "869430e76789738cb637a4b0c91327e11414c29a6359d0c251d72ec976e45a1f"),
+    "p262": ("F/p262/Fp262.pth", "8cc9b233e12e632321b53d77e4c2a15c0dacd0992d58f30bac7e2dea67599f9b"),
+    "p280": ("F/p280/Fp280.pth", "bbbb0b7ae3e22d7f951ca67eec31a18bcceaba7a38578423b27fe152bba33956"),
+    "p323": ("F/p323/Fp323.pth", "5edc1ae904788127fdb9da9c29611582e701a64c3011e51ab476df487eee51e9"),
+    "p340": ("F/p340/Fp340.pth", "45fcf915660ad3c549682ef2a24368f28ebdb0bea1278760862cf84f8bf76291"),
+    "p274": ("M/p274/Mp274.pth", "bcba880bf4d0a51598b69fe68b8c128ab95a9aae4c6d39add61dd4f847275c66"),
+    "p311": ("M/p311/Mp311.pth", "5c6421bcc518ddd6028247d2c4616d2e183ff9d043b8657b7e5fc0afc1a872c3"),
 }
-BASE = "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/"
+BASE = "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/005c2f948ee9dafd7e3aa7f261b4c3a24beebeef/"
 ENCODER = "https://huggingface.co/ampixa/rvc-browser-runtime/resolve/ed5bd2abe148838c211d6339d2594272e97f8234/contentvec.fp16.onnx"
 ENCODER_SHA = "205d92e4dea32ba9f309608e05209c01f0f8e35ed927c6d80ac98464e91cca83"
 
@@ -163,6 +171,29 @@ def dynamic_attention(model):
         layer._relative_position_to_absolute_position = MethodType(relative_to_absolute, layer)
         layer._absolute_position_to_relative_position = MethodType(absolute_to_relative, layer)
 
+def pack_weights(graph):
+    """Store large generator weights in half precision, with FP32 math.
+    Casts are constant and can be folded at session load. Leave the small
+    final convolution unchanged for the optional split trainer.
+    """
+    casts = []
+    for tensor in graph.initializer:
+        if tensor.data_type != onnx.TensorProto.FLOAT or len(tensor.dims) < 2:
+            continue
+        weights = numpy_helper.to_array(tensor)
+        if weights.size < 512 or "conv_post" in tensor.name:
+            continue
+        name = tensor.name
+        packed = weights.astype(np.float16)
+        if not np.isfinite(packed).all():
+            raise ValueError("Invalid packed weights in " + name)
+        tensor.CopyFrom(numpy_helper.from_array(packed, name + "_compact"))
+        casts.append(onnx.helper.make_node("Cast", [tensor.name], [name], to=onnx.TensorProto.FLOAT))
+    original = list(graph.node)
+    del graph.node[:]
+    graph.node.extend(casts + original)
+
+
 def export_one(key,source,expected,features,f0,tmp,out):
     checkpoint=fetch(BASE+source,tmp/(key+".pth"),expected)
     c=torch.load(checkpoint,map_location="cpu",weights_only=True)
@@ -188,6 +219,7 @@ def export_one(key,source,expected,features,f0,tmp,out):
     del model
     gc.collect()
     graph=onnx.load(path)
+    pack_weights(graph.graph)
     onnx.helper.set_model_props(graph,{"sample_rate":str(sr),"source_checkpoint_sha256":expected,"source_checkpoint":BASE+source,"license":"Apache-2.0"})
     onnx.checker.check_model(graph)
     onnx.save(graph,path)

@@ -43,7 +43,7 @@ export class LivePipeline {
     this.config=liveConfig(model,seconds);
     this.rate=rate;this.run=run;this.auto=quality==='auto';
     this.ceiling=this.auto?3:Number(quality);
-    this.steps=this.auto?1:this.ceiling;
+    this.steps=this.auto?1:Math.min(4,this.ceiling);
     this.headroom=0;
     this.history=[];
     this.context=new Float32Array(this.config.context);

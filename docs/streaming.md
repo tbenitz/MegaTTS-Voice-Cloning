@@ -4,7 +4,7 @@
 
 The microphone feeds a mono AudioWorklet. It gathers 160 ms of samples at the hardware rate. A cached windowed-sinc filter converts the block to 2,560 samples at 16 kHz. ONNX Runtime Web 1.23.2 loads the five pinned MeanVC2 graphs. An optional WebGPU implementation can take over the Vocos stage. The runtime uses a single WASM thread per worker and works without cross-origin isolation.
 
-1. Each preset or custom profile supplies one 256-value vector. GTM turns it into the target timbre memory once per voice change. Live conversion needs only the vector alongside the shared models.
+1. Each preset or custom profile supplies one 256-value vector. GTM turns it into the target timbre memory once per voice change. Trained voices additionally supply a small speaker-specific output projection.
 2. The filter bank uses 400-sample frames every 160 samples and carries the remaining samples into the next block. The encoder consumes 19 feature frames with a 16-frame stride. Initial left padding supplies context. The encoder retains its attention and convolution caches and interpolates four new content vectors to 16 time steps.
 3. The flow model generates 12 frames at a time with four frames of lookahead. It carries over the attention keys, values and overlapping latent noise. Vocos reuses two mel frames and blends the 10 ms waveform overlap. Every third steady-state block releases two audio hops. A short playback buffer absorbs this variation.
 4. On browsers reporting at least four hardware threads and sufficient memory, an additional worker can prepare one block ahead of synthesis. It owns live encoder state. The original worker retains the serial path for file conversion and fallback. Errors in the extra worker reset the dependent stream state before returning to serial conversion.
@@ -14,7 +14,19 @@ The microphone feeds a mono AudioWorklet. It gathers 160 ms of samples at the ha
 
 The display reports time spent preparing and synthesizing the last block. Block load averages the last twelve blocks, counting the slower of overlapping processing stages. It excludes device and playback delay. Buffer depth and gap counts help diagnose stalls that a processing average misses. Sustained overload can still break up speech.
 
-## Custom profiles
+## Fast live training
+
+The trainer decodes recordings sequentially at 16 kHz up to 600 seconds in total, splits them into passages of up to eight seconds, removes DC and adjusts level. It skips quiet or heavily clipped passages. With at least four passages and 30 seconds of usable audio, every sixth passage starting at index three is reserved for validation. The speaker encoder sees up to four training passages. Training and validation passages start with separate recurrent state.
+
+The Compact ONNX generator exposes the 512-channel activation feeding its final projection. A worker runs one flow step on the CPU, sampling active frames at 40 ms intervals. The target is the measured 80-band log-mel spectrum minus the prediction, aligned by five frames and centered to remove level differences. Analysis uses a 640-sample Hann window, 1,024-point FFT and Slaney mel filters. For each speaker the adjustable part is a 512 × 80 matrix plus 80 biases.
+
+WGSL computes normalized cross-products of the standardized features and residual targets in tiles. The second kernel uses those statistics to compute the full-batch gradient with L2 regularization and update the matrix and bias with Adam. Validation evaluates the same silence gate and bounded correction used in playback. The trainer retains the best tested weights only if they lower held-out mean squared error by more than 0.1% relative to the unadjusted profile. This is a model selection metric on recordings from the same speaker. It does not establish speaker identity, intelligibility or accuracy on other speakers.
+
+At inference the standardization is folded into the weights. The first flow step supplies the hidden state. After the last step the adapter shifts each band by at most 0.14 in normalized units, scaled by the strength control and attenuated near silence. It adds no model pass. A result measured during Compact one-step training can sound different on Studio or with more steps. Profiles and adapters remain local and the optional backup includes the weights.
+
+## Quick profiles
+
+
 
 Reference audio goes through a mono 16 kHz decode on the device. The app examines the first minute per file, checks 20 ms frames for energy after DC removal and rejects severe clipping, silence and less than two seconds of active frames in total. This is a level check. It cannot tell speech from music or verify that recordings contain the same speaker.
 
@@ -29,6 +41,8 @@ The fast worker benchmarks the pinned ONNX vocoder against a WGSL implementation
 The first GPU call warms the shaders. Each probe checks energy and normalized waveform correlation against the WASM reference. The median of the remaining calls includes transfer and readback. Auto skips software adapters and requires at least a 5% timing advantage. Even Prefer WebGPU requires a successful audio check and less than 120 ms per hop. If a dispatch fails or stalls, the worker renders the same mel frames with WASM before crossfading. Changing voices reuses the current sessions and benchmark. The content encoder, flow model and one-time reference analysis run on WASM.
 
 ## Validation
+
+- A Chromium test with SwiftShader software WebGPU used 300 seconds of English speech from LibriSpeech test-clean 1089. The full browser flow extracted a new speaker vector and trained on 4,972 frames with 920 held out. Spectral validation MSE decreased from 0.01746 to 0.01254 after 32 updates. The trained voice was saved, used with a virtual microphone, exported and restored. This tests the code path. Physical Chromebook speed and perceptual similarity remain device and speaker dependent.
 
 - The Pages build fetches only pinned static model assets. The packager verifies lengths and hashes and includes model credits. The integration test exercises the two original voices and a Studio profile using the packaged WASM runtime, checks finite nonzero waveforms, the streaming cadence, cache bounds, short-file flushing and silence handling.
 - Browser checks used headless Chromium with synthesized English speech provided through a virtual microphone, two voice profiles, monitoring enabled and muted, recording, a six-second file and offline reload. A separate speech recognition check recovered most of the test sentence after conversion with either voice. This is a smoke test, with no claim of speaker similarity or a particular error rate.
