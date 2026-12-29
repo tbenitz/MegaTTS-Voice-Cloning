@@ -3,6 +3,9 @@ Never accepts or processes user recordings. A local synthetic speech fixture
 checks finite, non-silent, variable-length neural output before publication.
 """
 import hashlib, json, pathlib, sys, tempfile, urllib.request, subprocess, gc
+import os, time
+from http.client import IncompleteRead
+from types import MethodType
 import numpy as np
 import scipy.io.wavfile
 from scipy.signal import resample_poly
@@ -10,6 +13,7 @@ import onnx
 from onnx import numpy_helper
 import onnxruntime as ort
 import torch
+from torch.nn.functional import pad
 from rvc.lib.infer_pack.models_onnx import SynthesizerTrnMsNSFsidM
 
 VOICE_SOURCES = {
@@ -24,12 +28,31 @@ def sha(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f,"sha256").hexdigest()
 
-def fetch(url,path,expected):
-    with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"Resonance-build/1.0"}),timeout=120) as src, path.open("wb") as dst:
-        while chunk:=src.read(2**20):
-            dst.write(chunk)
-    if sha(path)!=expected:
-        raise ValueError("Hash mismatch: "+url)
+def fetch(url, path, expected):
+    """Reuse only hash-verified inputs. Set RVC_SOURCE_CACHE for local reruns."""
+    if os.environ.get("RVC_SOURCE_CACHE"):
+        path = pathlib.Path(os.environ["RVC_SOURCE_CACHE"]) / path.name
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and sha(path) == expected:
+        return path
+    request = urllib.request.Request(url, headers={"User-Agent": "Resonance-build/1.0"})
+    partial = path.with_suffix(path.suffix + ".part")
+    try:
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=120) as src, partial.open("wb") as dst:
+                    while chunk := src.read(2**20):
+                        dst.write(chunk)
+                if sha(partial) != expected:
+                    raise ValueError("Hash mismatch: " + url)
+                partial.replace(path)
+                return path
+            except (OSError, IncompleteRead, ValueError):
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+    finally:
+        partial.unlink(missing_ok=True)
 
 def promote(graph):
     def tensor(t):
@@ -61,8 +84,7 @@ def session(path):
     return ort.InferenceSession(str(path),sess_options=opts,providers=["CPUExecutionProvider"])
 
 def make_features(tmp):
-    original=tmp/"contentvec.onnx"
-    fetch(ENCODER,original,ENCODER_SHA)
+    original=fetch(ENCODER,tmp/"contentvec.onnx",ENCODER_SHA)
     graph=onnx.load(original)
     promote(graph.graph)
     fp32=tmp/"contentvec-fp32.onnx"
@@ -103,9 +125,46 @@ def inputs(features,f0,n):
     coarse=np.rint(np.clip((1127*np.log1p(p/700)-low)*254/(high-low)+1,1,255)).astype(np.int64)
     return {"phone":features[:,:n,:],"phone_lengths":np.array([n],np.int64),"pitch":coarse,"pitchf":p,"ds":np.array([0],np.int64),"rnd":np.random.default_rng(17).normal(0,.666,(1,192,n)).astype(np.float32)}
 
+def dynamic_attention(model):
+    """Keep all frame counts symbolic when tracing RVC's relative attention.
+
+    The pinned upstream helpers cast lengths to Python int, freezing the ONNX
+    padding/reshape at the example duration even when the inputs are dynamic.
+    Use equivalent tensor shapes and check parity before exporting each layer.
+    """
+    def embeddings(self, table, length):
+        # Negative padding crops the centered table for windows shorter than 11.
+        margin = length - self.window_size - 1
+        return pad(table, (0, 0, margin, margin))
+
+    def relative_to_absolute(self, x):
+        batch, heads, frames, _ = x.shape
+        flat = pad(x, (0, 1)).flatten(2)
+        aligned = pad(flat, (0, frames - 1)).reshape(batch, heads, frames + 1, 2 * frames - 1)
+        return aligned[:, :, :frames, frames - 1:]
+
+    def absolute_to_relative(self, x):
+        batch, heads, frames, _ = x.shape
+        flat = pad(x, (0, frames - 1)).flatten(2)
+        aligned = pad(flat, (frames, 0)).reshape(batch, heads, frames, 2 * frames)
+        return aligned[:, :, :, 1:]
+
+    for layer in model.enc_p.encoder.attn_layers:
+        for n in (9, 24, 80):
+            rel = torch.randn(1, layer.n_heads, n, 2 * n - 1)
+            attn = torch.randn(1, layer.n_heads, n, n)
+            torch.testing.assert_close(embeddings(layer, layer.emb_rel_k, n),
+                                       layer._get_relative_embeddings(layer.emb_rel_k, n))
+            torch.testing.assert_close(relative_to_absolute(layer, rel),
+                                       layer._relative_position_to_absolute_position(rel))
+            torch.testing.assert_close(absolute_to_relative(layer, attn),
+                                       layer._absolute_position_to_relative_position(attn))
+        layer._get_relative_embeddings = MethodType(embeddings, layer)
+        layer._relative_position_to_absolute_position = MethodType(relative_to_absolute, layer)
+        layer._absolute_position_to_relative_position = MethodType(absolute_to_relative, layer)
+
 def export_one(key,source,expected,features,f0,tmp,out):
-    checkpoint=tmp/(key+".pth")
-    fetch(BASE+source,checkpoint,expected)
+    checkpoint=fetch(BASE+source,tmp/(key+".pth"),expected)
     c=torch.load(checkpoint,map_location="cpu",weights_only=True)
     if c.get("version")!="v2" or not c.get("f0",1):
         raise ValueError("Expected pitch-enabled RVC v2")
@@ -123,6 +182,8 @@ def export_one(key,source,expected,features,f0,tmp,out):
     path=tmp/(key+".onnx")
     feed=inputs(features,f0,80)
     with torch.no_grad():
+        model.remove_weight_norm()
+        dynamic_attention(model)
         torch.onnx.export(model,tuple(torch.from_numpy(v.copy()) for v in feed.values()),str(path),input_names=list(feed),output_names=["audio"],dynamic_axes={"phone":{1:"frames"},"pitch":{1:"frames"},"pitchf":{1:"frames"},"rnd":{2:"frames"},"audio":{2:"samples"}},opset_version=13,do_constant_folding=True,dynamo=False)
     del model
     gc.collect()
@@ -134,7 +195,7 @@ def export_one(key,source,expected,features,f0,tmp,out):
     gc.collect()
     s=session(path)
     metrics=[]
-    for n in (40,80):
+    for n in (24,40,80):
         feed=inputs(features,f0,n)
         y=s.run(["audio"],{k:v for k,v in feed.items() if k in {i.name for i in s.get_inputs()}})[0]
         if y.shape!=(1,1,n*sr//100) or not np.isfinite(y).all():
@@ -155,17 +216,12 @@ def main():
     (out/"manifest.json").unlink(missing_ok=True)
     torch.set_num_threads(2)
     manifest={}
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(dir=out) as d:
         tmp=pathlib.Path(d)
         features,f0=make_features(tmp)
         for key,(source,expected) in VOICE_SOURCES.items():
-            try:
-                manifest[key]=export_one(key,source,expected,features,f0,tmp,out)
-                print(key,json.dumps(manifest[key]),flush=True)
-            except Exception as exc:
-                print("EXPORT FAILED",key,repr(exc),flush=True)
+            manifest[key]=export_one(key,source,expected,features,f0,tmp,out)
+            print(key,json.dumps(manifest[key]),flush=True)
         (out/"manifest.json").write_text(json.dumps(manifest,indent=2))
-    if not manifest:
-        raise RuntimeError("No English models passed verification")
 if __name__=="__main__":
     main()
