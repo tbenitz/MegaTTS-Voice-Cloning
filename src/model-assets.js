@@ -26,20 +26,20 @@ function floats(t){const n=t.dims.map(Number).reduce((a,b)=>a*b,1);const data=t.
 }
 export async function splitOnnx(blob,config){
  const {onnx}=await import('../runtime/onnx-proto.mjs');const model=onnx.ModelProto.decode(new Uint8Array(await blob.arrayBuffer())),g=model.graph;
- if(!g||g.output.length!==1||g.initializer.some(t=>t.dataLocation===1))throw Error('Expected self-contained single-output ONNX');
+ if(!g||!g.output.length||g.initializer.some(t=>t.dataLocation===1))throw Error('Expected a self-contained RVC ONNX graph');
  const nodes=new Map(g.node.flatMap(n=>n.output.map(o=>[o,n]))),init=new Map(g.initializer.map(t=>[t.name,t]));
- let tanh=nodes.get(g.output[0].name),terminalCast=null;
- if(tanh?.opType==='Cast'&&Number(tanh.attribute.find(a=>a.name==='to')?.i)===1){terminalCast=tanh;tanh=nodes.get(tanh.input[0]);}
+ const audioOut=g.output.find(o=>o.name==='audio')??(g.output.length===1?g.output[0]:null);if(!audioOut)throw Error('Cannot identify audio output');
+ let tanh=nodes.get(audioOut.name);const wrappers=[];while(tanh&&(tanh.opType==='Identity'||(tanh.opType==='Cast'&&Number(tanh.attribute.find(a=>a.name==='to')?.i)===1))){wrappers.push(tanh);tanh=nodes.get(tanh.input[0]);}
  if(tanh?.opType!=='Tanh')throw Error('Expected terminal Tanh (optional FP32 Cast)');
  const conv=nodes.get(tanh.input[0]);if(conv?.opType!=='Conv'||![2,3].includes(conv.input.length))throw Error('Expected final Conv1d');
  const weights=init.get(conv.input[1]);if(!weights||weights.dims.length!==3)throw Error('Final convolution initializer missing');
  const [out,c,k]=weights.dims.map(Number),attr=Object.fromEntries(conv.attribute.map(a=>[a.name,a.ints?.length?a.ints.map(Number):Number(a.i)]));
  if(out!==1||c<1||c>256||k<1||k>15||k%2!==1||(attr.group??1)!==1||JSON.stringify(attr.strides??[1])!=='[1]'||JSON.stringify(attr.dilations??[1])!=='[1]'||JSON.stringify(attr.pads??[0,0])!==JSON.stringify([k>>1,k>>1]))throw Error('Unsupported final convolution geometry');
  const w=floats(weights),bias=conv.input.length===3?floats(init.get(conv.input[2])):[0];if(bias.length!==1||![...w,...bias].every(Number.isFinite))throw Error('Unsupported/nonfinite final parameters');
- const hidden=conv.input[0],removed=new Set([conv,tanh,terminalCast]);g.node=g.node.filter(n=>!removed.has(n));
+ const hidden=conv.input[0],removed=new Set([conv,tanh,...wrappers]);g.node=g.node.filter(n=>!removed.has(n));
  const output='resonance_hidden_fp32';if(nodes.has(output))throw Error('Output name collision');
  g.node.push(onnx.NodeProto.create({opType:'Cast',name:'ResonanceHiddenToFP32',input:[hidden],output:[output],attribute:[{name:'to',type:2,i:1}]}));
- const used=new Set(g.node.flatMap(n=>n.input));g.initializer=g.initializer.filter(t=>used.has(t.name));
+ // Preserve initializers captured by nested subgraphs; ORT prunes unused values.
  g.output=[onnx.ValueInfoProto.create({name:output,type:{tensorType:{elemType:1,shape:{dim:[{dimValue:1},{dimValue:c},{dimParam:'samples'}]}}}})];
  // Old value_info is advisory, remove stale intermediate declarations on extracted output.
  g.valueInfo=g.valueInfo.filter(v=>!removed.has(nodes.get(v.name)));
@@ -57,4 +57,21 @@ export async function promoteFp16(blob){
  function type(t){if(!t)return;if(t.tensorType?.elemType===10)t.tensorType.elemType=1;if(t.sequenceType)type(t.sequenceType.elemType);if(t.optionalType)type(t.optionalType.elemType);}
  function graph(g){for(const t of g.initializer??[])tensor(t);for(const v of [...g.input,...g.output,...g.valueInfo])type(v.type);for(const n of g.node){for(const a of n.attribute){if(n.opType==='Cast'&&a.name==='to'&&Number(a.i)===10)a.i=1;if(a.t)tensor(a.t);for(const t of a.tensors??[])tensor(t);if(a.g)graph(a.g);for(const g of a.graphs??[])graph(g);}}}
  graph(model.graph);return new Blob([onnx.ModelProto.encode(model).finish()],{type:'application/octet-stream'});
+}
+
+// Inspect locally exported models, including the converter's auxiliary sample-rate output.
+export async function inspectGenerator(blob,fallbackRate=40000){
+ const {onnx}=await import('../runtime/onnx-proto.mjs');const m=onnx.ModelProto.decode(new Uint8Array(await blob.arrayBuffer())),g=m.graph;
+ if(!g||g.initializer.some(t=>t.dataLocation===1))throw Error('Only self-contained ONNX graphs are supported');
+ const phone=g.input.find(v=>v.name==='phone'),dims=phone?.type?.tensorType?.shape?.dim;
+ if(!dims||dims.length!==3)throw Error('Not a recognized RVC generator (missing [1,T,D] phone input)');
+ const width=Number(dims[2].dimValue),frames=Number(dims[1].dimValue)||0;
+ if(![256,768].includes(width)||frames>1024)throw Error('Unsupported RVC input dimensions');
+ const output=g.output.find(v=>v.name==='audio')??(g.output.length===1?g.output[0]:null);
+ if(!output)throw Error('Could not identify RVC audio output');
+ const srOutput=g.output.find(v=>v.name==='sr');let sr=0;
+ if(srOutput){const byOut=new Map(g.node.flatMap(n=>n.output.map(o=>[o,n])));let name=srOutput.name;const visited=new Set();while(byOut.get(name)?.opType==='Identity'&&!visited.has(name)){visited.add(name);name=byOut.get(name).input[0];}
+ const t=g.initializer.find(t=>t.name===name)??byOut.get(name)?.attribute?.find(a=>a.name==='value')?.t;if(t){if(t.int64Data?.length)sr=Number(t.int64Data[0]);else if(t.int32Data?.length)sr=Number(t.int32Data[0]);else if(t.rawData?.length>=8&&t.dataType===7)sr=Number(new DataView(t.rawData.buffer,t.rawData.byteOffset,t.rawData.byteLength).getBigInt64(0,true));}}
+ const sampleRate=sr||Number(fallbackRate);if(![32000,40000,48000].includes(sampleRate))throw Error('Select the original checkpoint sample rate (32/40/48 kHz)');
+ return {version:width===768?'v2':'v1',sampleRate,speaker:0,fixedFrames:frames,rateDetected:!!sr};
 }

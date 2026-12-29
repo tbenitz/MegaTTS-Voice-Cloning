@@ -3,6 +3,7 @@ import {validateTail,createTail} from './gpu-tail.js';
 let ort;
 async function runtime(){if(!ort){ort=await import('../runtime/ort.webgpu.min.mjs');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=new URL('../runtime/',import.meta.url).href;ort.env.logLevel='warning';}return ort;}
 export function finite(x,stage='Neural output'){let invalid=0;for(const v of x)if(!Number.isFinite(v))invalid++;if(invalid)throw Error(`${stage}: ${invalid}/${x.length} non-finite values. Try FP32 or local WASM preview.`);return x;}
+export function signalStats(x){let peak=0,sum=0;for(const v of x){if(!Number.isFinite(v))throw Error('Invalid audio sample');peak=Math.max(peak,Math.abs(v));sum+=v*v;}return {peak,rms:Math.sqrt(sum/Math.max(1,x.length))};}
 export class RVC {
  async init({encoder,model,rmvpe,config,tail,checkpoint,backend='webgpu'}){
   if(backend!=='cpu'&&!navigator.gpu)throw Error('WebGPU unavailable; select WASM preview');if(backend==='cpu'&&tail)throw Error('WASM preview requires an unsplit generator');this.cfg=config;this.ort=await runtime();this.backend=backend;
@@ -26,7 +27,7 @@ export class RVC {
  }
  async features(audio,shift=0){
   const start=performance.now(),T=this.ort.Tensor;let enc,rt,et,pt;
-  finite(audio,'Input PCM');const original=audio.length, padded=new Float32Array(Math.max(3200,Math.ceil(original/320)*320));for(let i=0;i<original;i++)padded[i]=Math.max(-1,Math.min(1,audio[i]));
+  finite(audio,'Input PCM');const original=audio.length, padded=new Float32Array(Math.max(3200,Math.ceil((original+400)/320)*320));for(let i=0;i<original;i++)padded[i]=Math.max(-1,Math.min(1,audio[i]));
   try{
    const key=this.encoder.inputNames[0];et=new T('float32',padded,key==='audio'?[1,padded.length]:[1,1,padded.length]);const outputName=key==='audio'?(this.cfg.version==='v2'?'unit12':'units9'):this.encoder.outputNames[0];enc=await this.encoder.run({[key]:et},[outputName]);
    const o=enc[outputName],dim=this.cfg.version==='v2'?768:256;if(!o)throw Error('Expected ContentVec feature output absent');
@@ -51,10 +52,10 @@ export class RVC {
   let result;try{const feeds=Object.fromEntries(this.model.inputNames.map(k=>[k,values[k]]));const output=this.tailMeta?.hiddenOutput??(this.model.outputNames.includes('audio')?'audio':this.model.outputNames[0]);result=await this.model.run(feeds,[output]);const o=result[this.tailMeta?.hiddenOutput??(this.model.outputNames.includes('audio')?'audio':this.model.outputNames[0])];if(!o)throw Error('Expected output missing');let data=finite(Float32Array.from(o.data),'RVC generator ('+this.backend+')'),dims=Array.from(o.dims);if(dims.length!==3||dims[0]!==1)throw Error('Expected [1,C,T] generator output');if(this.cfg.fixedFrames){const frames=Math.min(dims[2],Math.floor(valid*this.cfg.sampleRate/100)),crop=new Float32Array(dims[1]*frames);for(let i=0;i<dims[1];i++)crop.set(data.subarray(i*dims[2],i*dims[2]+frames),i*frames);data=crop;dims[2]=frames;}return {data,dims};}finally{Object.values(values).forEach(t=>t.dispose());Object.values(result??{}).forEach(t=>t.dispose());}
  }
  async convert(audio,{shift=0,index=null,retrieval=0}={}){
-  const started=performance.now();finite(audio,'Input PCM');if(audio.length&&audio.every(v=>Math.abs(v)<0.0005))return {pcm:new Float32Array(Math.round(audio.length*this.cfg.sampleRate/16000)),rate:this.cfg.sampleRate,encoderMs:0,pitchMs:0,synthesisMs:0,ms:performance.now()-started,silence:true};const f=await this.features(audio,shift),s=performance.now(),h=await this.hidden(f,index,retrieval);let pcm=h.data;
+  const started=performance.now();finite(audio,'Input PCM');const inputStats=signalStats(audio);if(audio.length&&inputStats.peak<0.0005)return {pcm:new Float32Array(Math.round(audio.length*this.cfg.sampleRate/16000)),rate:this.cfg.sampleRate,encoderMs:0,pitchMs:0,synthesisMs:0,ms:performance.now()-started,silence:true,inputStats,outputStats:{peak:0,rms:0}};const f=await this.features(audio,shift),s=performance.now(),h=await this.hidden(f,index,retrieval);let pcm=h.data;
   if(this.tail){if(h.dims.length!==3||h.dims[0]!==1||h.dims[1]!==this.tailMeta.channels)throw Error('Frozen generator hidden tensor does not match tail');pcm=(await this.tail.run(h.data,h.dims[2],null,0,true)).audio;}
   else if(h.dims.length!==3||h.dims[0]!==1||h.dims[1]!==1)throw Error('Expected mono RVC output [1,1,T]');
-  return {pcm,rate:this.cfg.sampleRate,encoderMs:f.encoderMs,pitchMs:f.pitchMs,synthesisMs:performance.now()-s,ms:performance.now()-started};
+  const outputStats=signalStats(pcm);if(!pcm.length)throw Error('Generator produced no samples');if(inputStats.rms>0.001&&outputStats.peak<0.00001)throw Error('Generator produced a near-silent waveform (input RMS '+inputStats.rms.toExponential(2)+', output peak '+outputStats.peak.toExponential(2)+'). Try the WASM preview or another voice.');return {pcm,inputStats,outputStats,rate:this.cfg.sampleRate,encoderMs:f.encoderMs,pitchMs:f.pitchMs,synthesisMs:performance.now()-s,ms:performance.now()-started};
  }
  async train(pcm,lr,feature=null){
   if(!this.tail)throw Error('Split generator and tail required for training');
