@@ -1,4 +1,4 @@
-const CACHE='resonance-live-2026-12-v8';
+const CACHE='resonance-live-2026-12-v9';
 const root=self.registration.scope;
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const res=await fetch('./assets.json',{cache:'no-store'});

@@ -1,5 +1,6 @@
 // MeanVC2 120+40 ms streaming inference. JS implementation of the graph contract
 // documented by ASLP-lab and kiarina/meanvc2_onnx. See docs/streaming.md.
+import {deadline,selectVocoder} from './acceleration.js';
 import {concat} from './dsp.js';
 import {signalStats} from './rvc.js';
 
@@ -47,6 +48,50 @@ export class StreamModel {
       if(encoderOnly)this.reset();else await this.setVoice(embedding);
       return {initMs:performance.now()-started,engine:'MeanVC2',provider:'WASM SIMD',rate:16000};
     }catch(e){await this.dispose();throw e;}
+  }
+  async warmup(blob,mode='auto'){
+    if(mode===this.mode)return this.status;
+    this.gpu?.close();
+    this.gpu=null;
+    this.mode=mode;
+    this.status={provider:'WASM SIMD',acceleration:'CPU only · WASM SIMD.'};
+    const warm=Float32Array.from({length:BLOCK},(_,i)=>.08*Math.sin(i*.07));
+    const probes=this.probes=[];
+    try{
+      for(let i=0;i<4;i++)await this.convert(warm,{stream:true,steps:1});
+    }finally{
+      this.probes=null;
+      this.reset();
+    }
+    if(mode==='cpu')return this.status;
+    try{
+      if(!globalThis.navigator?.gpu)throw Error('WebGPU unavailable');
+      const {GpuVocos}=await import('./gpu-vocos.js');
+      const {gpu,...status}=await selectVocoder(new GpuVocos(),blob,probes,mode);
+      this.gpu=gpu;
+      this.status=status;
+    }catch(e){
+      this.status.acceleration='Using CPU · '+String(e.message).split('\n')[0].slice(0,120)+'.';
+    }
+    return this.status;
+  }
+  async render(mel,count){
+    if(this.gpu){
+      try{
+        return await deadline(this.gpu.render(mel,count),350);
+      }catch{
+        // The content and flow models have already advanced. Reuse this exact
+        // mel tensor on CPU so that a failed device cannot skip an audio hop.
+        this.gpu.close();this.gpu=null;
+        const acceleration='WebGPU interrupted. Continuing on CPU.';
+        this.status={provider:'WASM SIMD',acceleration};
+        this.onFallback?.(acceleration);
+      }
+    }
+    const start=performance.now();
+    const {wav}=await this.run('vocos',{mel:this.float(mel,[1,80,count])});
+    this.probes?.push({mel,count,wav,ms:performance.now()-start});
+    return wav;
   }
   async setVoice(embedding){
     if(embedding.length!==256||!embedding.every(Number.isFinite))throw Error('Invalid speaker profile');
@@ -138,7 +183,7 @@ export class StreamModel {
     }
     this.lastMel=x;
     for(let j=0;j<mel.length;j++)mel[j]=(mel[j]+1)*.5;
-    const {wav}=await this.run('vocos',{mel:this.float(mel,[1,80,count])});
+    const wav=await this.render(mel,count);
     const {out,tail}=joinWave(wav,this.tail);
     this.tail=tail;
     return out;
@@ -187,6 +232,7 @@ export class StreamModel {
     return {pcm,rate:16000,ms,encoderMs,synthesisMs:ms-encoderMs,pitchMs:0,inputStats,outputStats,silence};
   }
   async dispose(){
+    this.gpu?.close();this.gpu=null;this.mode=null;
     for(const s of Object.values(this.sessions??{}))await s.release().catch(()=>{});
     this.sessions={};
   }

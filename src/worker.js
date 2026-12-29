@@ -1,4 +1,4 @@
-import {StreamModel,BLOCK} from './stream-model.js';
+import {StreamModel} from './stream-model.js';
 import {RVC} from './rvc.js';
 import {get,put} from './store.js';
 let rvc=null,stop=false,training=false;
@@ -9,7 +9,8 @@ self.onmessage=async({data:m})=>{
  if(m.type==='init'){
    if(m.options.backend==='stream'&&rvc instanceof StreamModel){
      await rvc.setVoice(m.options.embedding);
-     reply(m.id,{engine:'MeanVC2',provider:'WASM SIMD',reused:true});
+     const status=await rvc.warmup(m.options.graphs.vocos,m.options.acceleration);
+     reply(m.id,{engine:'MeanVC2',...status,reused:true});
      return;
    }
    await rvc?.dispose();
@@ -17,9 +18,8 @@ self.onmessage=async({data:m})=>{
    rvc=fast?new StreamModel():new RVC();
    const status=await rvc.init(m.options);
    if(fast){
-     const warm=Float32Array.from({length:BLOCK},(_,i)=>.08*Math.sin(i*.07));
-     for(let i=0;i<4;i++)await rvc.convert(warm,{stream:true,steps:1});
-     rvc.reset();
+     rvc.onFallback=message=>postMessage({event:'gpuFallback',message});
+     Object.assign(status,await rvc.warmup(m.options.graphs.vocos,m.options.acceleration));
    }
    reply(m.id,status);
  }

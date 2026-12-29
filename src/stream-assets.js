@@ -1,4 +1,4 @@
-// MeanVC2 ONNX exports (Apache-2.0). No speaker encoder or microphone upload.
+// MeanVC2 ONNX exports (Apache-2.0). No microphone upload.
 export const source='https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/2db97430c6e315a819daa30e255e14615205a3d1/';
 export const graphs = {
   fbank:['fbank.onnx',908339,'ecbe193170abe98a8c0ba9299e8fe21b418145aca924e351c667b9257c3e28c8'],
@@ -21,3 +21,9 @@ export async function loadStreamPack(load){
   }
   return pack;
 }
+
+// Optional reference encoder. Only needed while making a new profile.
+export const speakerAsset={
+  url:source+'speaker/speaker.int8.onnx',bytes:387106790,
+  sha256:'ccd31b45eb2162937b94921d6e64fdd2cf5bf77193ad6f738e85f06a914a95ca'
+};

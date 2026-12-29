@@ -6,7 +6,7 @@ header{margin-bottom:12px}
 h1{font-size:32px}
 #live .grid{gap:12px}
 #live .panel{padding:16px 20px}
-.choose{display:grid;grid-template-columns:minmax(150px,1fr) minmax(205px,1.4fr) auto auto;align-items:end;gap:10px}
+.choose{display:grid;grid-template-columns:minmax(155px,1fr) minmax(185px,1.1fr) minmax(150px,.85fr) auto;align-items:end;gap:10px}
 .choose button{margin-bottom:4px}
 #cancelDownload:disabled{display:none}
 #engineNote,.hint{font-size:13px;margin:6px 0}
@@ -27,5 +27,16 @@ h1{font-size:32px}
 #toast{max-width:min(560px,90vw);overflow-wrap:anywhere}
 #live label,.top{min-width:0}
 .top{flex-wrap:wrap}
-@media(max-width:1080px){.choose{grid-template-columns:1fr 1fr}.choose button{justify-self:start}.recordline audio{max-width:100%}}
-@media(max-width:540px){.choose{grid-template-columns:1fr}.monitor .controls{grid-template-columns:1fr}#live .panel{padding:14px}.choose button{justify-self:stretch}}
+@media(max-width:1080px){.recordline audio{max-width:100%}}
+@media(max-width:540px){.monitor .controls{grid-template-columns:1fr}#live .panel{padding:14px}}
+#cancelDownload{grid-column:1/-1;justify-self:start}
+#addProfile,#profileStatus,summary{color:var(--accent)}
+#profileForm{margin:12px 0;padding:12px 16px;border:1px solid var(--line);border-radius:12px}
+.profileFields{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto auto;align-items:end;gap:10px}
+.profileFields button{margin-bottom:4px}
+#manualModel{font-size:13px;margin:6px 0 0}
+summary{cursor:pointer}
+#profileStatus,#profileList,.item strong{overflow-wrap:anywhere}
+#voices .panel+.panel{margin-top:16px}
+@media(max-width:1130px){.choose,.profileFields{grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.choose,.profileFields{grid-template-columns:minmax(0,1fr)}}

@@ -1,6 +1,7 @@
 import {Encoder} from './prefetch.js';
 import {presets} from './english-presets.js';
-import {graphs,loadStreamPack} from './stream-assets.js';
+import {PROFILE_PREFIX,profile,readProfile,fromFiles,extract} from './profiles.js';
+import {graphs,loadStreamPack,speakerAsset} from './stream-assets.js';
 import {LiveQueue,LivePipeline} from './live.js';
 import {decode,analyze,segments,normalize,resample,wav,hash,concat} from './dsp.js';
 import {get,put,keys,del} from './store.js';
@@ -14,13 +15,13 @@ let worker,seq=0,pending=new Map(),loaded=null,training=false,converting=false,l
 function log(s){$('log').textContent=(new Date().toLocaleTimeString()+' '+s+'\n'+$('log').textContent).slice(0,18000);}
 let toastTimer;function msg(s){$('toast').textContent=s;$('toast').classList.add('show');log(s);clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),7000);}
 function auth(){if(!$('consent').checked)throw Error('Confirm authorization first');}
-function ready(){auth();if(!loaded||initializing)throw Error('Load a pretrained voice on the Live converter page');}
-function idle(){const task=closing?'stopping audio':opening?'opening microphone':training?'training':live?'live microphone conversion':quickRecording?'quick recording':initializing?'model initialization':converting?'audio/model processing':null;if(task)throw Error('Active: '+task+'. Use Reset processing at the top of the page.');}
+function ready(){auth();if(!loaded||initializing)throw Error('Load a voice on the Live converter page');}
+function idle(){const task=profileJob?'creating a voice':closing?'stopping audio':opening?'opening microphone':training?'training':live?'live microphone conversion':quickRecording?'quick recording':initializing?'model initialization':converting?'audio/model processing':null;if(task)throw Error('Active: '+task+'. Use Reset processing at the top of the page.');}
 async function beforeModelChange(){if(live||opening)await stopLive();idle();}
 function on(id,fn){$(id).onclick=async()=>{try{await fn();}catch(e){msg(String(e.message??e));}};}
-function endWorker(reason='Processing canceled'){frontEnd?.close();frontEnd=null;const w=worker;worker=null;w?.terminate();for(const p of pending.values())p.reject(Error(reason));pending.clear();loaded=null;setQuick(false);$('activeVoice').textContent='Model session stopped — reload cached model';}
+function endWorker(reason='Processing canceled'){$('gpu').textContent='On device';frontEnd?.close();frontEnd=null;const w=worker;worker=null;w?.terminate();for(const p of pending.values())p.reject(Error(reason));pending.clear();loaded=null;setQuick(false);$('activeVoice').textContent='Model session stopped — reload cached model';}
 function rpc(type,data={},transfer=[]){if(!worker&&type!=='init')return Promise.reject(Error('Voice session stopped. Reload the voice.'));if(!worker)spawn();return new Promise((resolve,reject)=>{const id=++seq;const ms=type==='convert'?90000:type==='init'?180000:0;const timer=ms?setTimeout(()=>endWorker(type+' timed out; reload cached model'),ms):null;pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});try{worker.postMessage({type,id,...data},transfer);}catch(e){pending.delete(id);clearTimeout(timer);reject(e);}});}
-function spawn(){worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});worker.onmessage=({data:m})=>{if(m.event){if(m.event==='step'){history.push(m.loss);chart();$('trainStats').textContent=pretty(m);}else if(m.event==='validation'){$('trainStats').textContent+='\nValidation log-energy loss: '+m.loss.toFixed(5);log('Validation epoch '+m.epoch+': '+m.loss);}else if(m.event==='index')$('indexStatus').textContent=m.done+' / '+m.total;return;}const p=pending.get(m.id);if(p){pending.delete(m.id);m.data?.error?p.reject(Error(m.data.error)):p.resolve(m.data);}};worker.onerror=e=>{endWorker(e.message||'Inference worker failed');msg('Worker failed — reload cached model and checkpoint.');};}
+function spawn(){worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});worker.onmessage=({data:m})=>{if(m.event){if(m.event==='gpuFallback'){streamProvider='WASM SIMD';$('gpu').textContent=engineName('stream');$('engineNote').textContent=m.message;log(m.message);}else if(m.event==='step'){history.push(m.loss);chart();$('trainStats').textContent=pretty(m);}else if(m.event==='validation'){$('trainStats').textContent+='\nValidation log-energy loss: '+m.loss.toFixed(5);log('Validation epoch '+m.epoch+': '+m.loss);}else if(m.event==='index')$('indexStatus').textContent=m.done+' / '+m.total;return;}const p=pending.get(m.id);if(p){pending.delete(m.id);m.data?.error?p.reject(Error(m.data.error)):p.resolve(m.data);}};worker.onerror=e=>{endWorker(e.message||'Inference worker failed');msg('Worker failed — reload cached model and checkpoint.');};}
 function canvasDraw(id,arr,line=false){const c=$(id),g=c.getContext('2d'),w=c.width=Math.max(250,c.clientWidth*devicePixelRatio),h=c.height=Math.max(100,c.clientHeight*devicePixelRatio);g.clearRect(0,0,w,h);g.strokeStyle=getComputedStyle(document.body).getPropertyValue('--accent');g.lineWidth=Math.max(1,devicePixelRatio);g.beginPath();const count=Math.min(w,Math.max(1,arr.length));let min=0,max=1;if(line&&arr.length){min=Math.min(...arr.slice(-1000));max=Math.max(...arr.slice(-1000));if(max-min<1e-8)max=min+1;}for(let i=0;i<count;i++){const v=arr[Math.min(arr.length-1,Math.floor(i*arr.length/count))]||0,y=line?h-8-(h-16)*(v-min)/(max-min):h/2-v*h*.45,x=i*w/Math.max(1,count-1);if(i===0)g.moveTo(x,y);else g.lineTo(x,y);}g.stroke();}
 function chart(){canvasDraw('lossChart',history.slice(-1000),true);}
 let urls=new Map();function play(id,blob){if(urls.has(id))URL.revokeObjectURL(urls.get(id));const url=URL.createObjectURL(blob);urls.set(id,url);$(id).src=url;}
@@ -29,7 +30,7 @@ function item(root,title,sub,buttons){const el=document.createElement('div');el.
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('selected',x===b));document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===b.dataset.page));$('heading').textContent=b.textContent.trim().replace(/^\S+\s+/,'');if(b.dataset.page==='training')chart();});
 on('theme',()=>document.body.classList.toggle('light'));
 async function refreshDataset(){const rs=await keys('recordings'),ss=await keys('segments');let duration=0,usable=0;const rroot=$('recordingsList'),sroot=$('segmentsList');rroot.replaceChildren();sroot.replaceChildren();
- for(const id of rs){const r=await get('recordings',id);duration+=r.stats.seconds;usable+=r.stats.usableSeconds;item(rroot,r.name,`${r.stats.seconds.toFixed(1)}s • ${(r.stats.silence*100).toFixed(1)}% silence • ${(r.stats.clipping*100).toFixed(2)}% clips • floor ${r.stats.noiseFloorDb.toFixed(1)} dB`,[['Play',()=>play('datasetPlayer',r.blob)],['Delete',async()=>{idle();if(!confirm('Delete source and its prepared segments?'))return;for(const sid of ss){const s=await get('segments',sid);if(s?.source===id)await del('segments',sid);}await del('recordings',id);await refreshDataset();}]]);}
+ for(const id of rs){const r=await get('recordings',id);duration+=r.stats.seconds;usable+=r.stats.usableSeconds;item(rroot,r.name,`${r.stats.seconds.toFixed(1)}s • ${(r.stats.silence*100).toFixed(1)}% silence • ${(r.stats.clipping*100).toFixed(2)}% clips • floor ${r.stats.noiseFloorDb.toFixed(1)} dB`,[['Play',()=>play('datasetPlayer',r.blob)],['Use for Fast live',()=>showProfileForm(r)],['Delete',async()=>{idle();if(!confirm('Delete source and its prepared segments?'))return;for(const sid of ss){const s=await get('segments',sid);if(s?.source===id)await del('segments',sid);}await del('recordings',id);await refreshDataset();}]]);}
  for(const id of ss.slice(0,300)){const s=await get('segments',id);if(!s)continue;item(sroot,s.name,`${(s.pcm.length/16000).toFixed(2)}s • 16 kHz`,[['Play',()=>play('datasetPlayer',wav(s.pcm,16000))],['Delete',async()=>{idle();await del('segments',id);await refreshDataset();}]]);}
  $('datasetStats').textContent=`${rs.length} recordings | ${ss.length} prepared segments (${Math.min(300,ss.length)} displayed)\nTotal: ${duration.toFixed(1)}s | Estimated usable speech: ${usable.toFixed(1)}s`;
 }
@@ -46,14 +47,146 @@ on('recordStart',async()=>{auth();idle();if(rec)throw Error('Already recording')
  rec={mr,stream};mr.start(1000);$('recordStart').disabled=true;$('recordStop').disabled=$('recordPause').disabled=false;tick();});
 on('recordPause',()=>{if(rec?.mr.state==='recording')rec.mr.pause();else if(rec?.mr.state==='paused')rec.mr.resume();});on('recordStop',()=>rec?.mr.stop());
 function modelConfig(){return {version:val('version'),sampleRate:num('rate'),speaker:num('speaker'),fixedFrames:num('fixedFrames')};}
+const profiles=new Map();
+let profileJob=null;
+$('speakerLink').href=speakerAsset.url;
+const openLive=()=>document.querySelector('nav button[data-page=live]').click();
+const profileStatus=text=>{$('profileStatus').textContent=text;};
+function profileForm(open){
+ $('profileForm').hidden=!open;
+ $('addProfile').setAttribute('aria-expanded',String(open));
+ $('addProfile').textContent=open?'Close':'+ Add my voice';
+}
+function showProfileForm(recording){
+ idle();openLive();profileForm(true);
+ if(recording){
+  const transfer=new DataTransfer();
+  transfer.items.add(new File([recording.blob],recording.name,{type:recording.blob.type}));
+  $('referenceAudio').files=transfer.files;
+  $('profileName').value='';
+  $('referenceAudio').onchange();
+ }
+ $('referenceAudio').focus();
+}
+on('addProfile',()=>profileForm($('profileForm').hidden));
+on('newProfile',()=>showProfileForm());
+$('referenceAudio').onchange=()=>{
+ const f=$('referenceAudio').files[0];
+ if(f&&!val('profileName').trim())$('profileName').value=f.name.replace(/\.[^.]+$/,'').slice(0,64);
+ profileStatus('');
+};
+async function useProfile(id){
+ auth();await beforeModelChange();
+ openLive();profileForm(false);
+ $('starterVoice').value=id;$('starterBackend').value='stream';
+ changePicker();
+ await loadStarter();
+}
+function renderProfiles(){
+ const selected=val('starterVoice'),group=$('myVoices'),list=$('profileList');
+ group.replaceChildren();list.replaceChildren();
+ group.hidden=!profiles.size;
+ if(!profiles.size)list.textContent='No Fast live profiles yet.';
+ for(const [id,v] of profiles){
+  group.append(new Option(v.name,id));
+  item(list,v.name,'Fast live · '+date(v.created),[
+   ['Use voice',()=>useProfile(id)],
+   ['Export',()=>download(new Blob([JSON.stringify(readProfile(v))],{type:'application/json'}),v.name.replace(/[^a-z0-9_-]/gi,'_')+'.fast.json')],
+   ['Rename',async()=>{
+    idle();
+    const name=prompt('Voice name',v.name);
+    if(name===null)return;
+    const updated={...v,...profile(name,v.embedding)};
+    await put('settings',updated);profiles.set(id,updated);renderProfiles();
+    if(loaded?.selection===id){
+     loaded.source=updated.name;$('activeVoice').textContent=updated.name+' · 16000 Hz';
+     starterStatus('Renamed voice to '+updated.name+'.');
+    }
+   }],
+   ['Delete',async()=>{
+    idle();if(!confirm('Delete '+v.name+' from this device?'))return;
+    await del('settings',id);profiles.delete(id);
+    if(loaded?.selection===id)endWorker();
+    renderProfiles();
+    if(!loaded||pickerChanged)changePicker();
+   }]
+  ]);
+ }
+ $('starterVoice').value=profiles.has(selected)||presets[selected]?selected:'en_m';
+}
+async function refreshProfiles(){
+ for(const id of await keys('settings')){
+  if(!id.startsWith(PROFILE_PREFIX))continue;
+  try{
+   const v=await get('settings',id);
+   profiles.set(id,{...readProfile(v),id,created:v.created});
+  }catch(e){log('Skipped unreadable profile. '+e.message);}
+ }
+ renderProfiles();
+}
+async function saveProfile(v){
+ const data={...v,id:PROFILE_PREFIX+uid(),created:Date.now()};
+ await put('settings',data);
+ profiles.set(data.id,data);renderProfiles();
+ return data.id;
+}
+on('restoreProfile',async()=>{
+ auth();idle();
+ const f=$('profileBackup').files[0];
+ if(!f||f.size>32768)throw Error('Choose a small Fast live .fast.json backup.');
+ const v=readProfile(JSON.parse(await f.text()));
+ const id=await saveProfile(v);
+ $('profileBackup').value='';
+ await useProfile(id);
+});
+on('cancelProfile',()=>profileJob?.abort());
+on('createProfile',async()=>{
+ auth();idle();
+ const files=[...$('referenceAudio').files],name=val('profileName').trim()||'My voice';
+ if(!files.length)throw Error('Select your voice recordings first.');
+ const {signal}=profileJob=new AbortController();
+ const fields=['referenceAudio','profileName','speakerFile','startLive'];
+ lockPicker(true);setQuick(false);$('cancelProfile').hidden=false;
+ for(const id of fields)$(id).disabled=true;
+ let saved,cached;
+ try{
+  profileStatus('Checking recordings…');
+  const pcm=await fromFiles(files,signal);
+  signal.throwIfAborted();
+  // Avoid keeping two inference workers alive alongside WavLM on small devices.
+  if(worker){
+   endWorker();
+   $('activeVoice').textContent='Creating a Fast live profile…';
+   starterStatus('Your previous voice can be reloaded from the voice picker.');
+  }
+  const result=await extract(pcm,$('speakerFile').files[0],signal,profileStatus);
+  signal.throwIfAborted();auth();
+  cached=result.cached;
+  $('cancelProfile').hidden=true;
+  saved=await saveProfile(profile(name,result.embedding));
+  $('referenceAudio').value=$('profileName').value=$('speakerFile').value='';
+  profileStatus('');$('manualModel').open=false;
+ }catch(e){
+  if(!loaded)$('activeVoice').textContent='No model loaded';
+  profileStatus(signal.aborted?'Voice creation canceled.':e.message);
+  return;
+ }finally{
+  profileJob=null;lockPicker(false);setQuick(!!loaded);$('cancelProfile').hidden=true;
+  for(const id of fields)$(id).disabled=false;
+ }
+ msg(name+' saved to Voice library.'+(cached?'':' Storage was low. Creating another voice will require a model download.'));
+ if(!signal.aborted)await useProfile(saved);
+});
+
 let frontEnd=null, pickerChanged=false, opening=null, quickSession=null, closing=false;
-const engineName=b=>({stream:'MeanVC2 · WASM SIMD',webgpu:'RVC · WebGPU requested',wasm:'RVC · hybrid requested',cpu:'RVC · WASM CPU'}[b]);
+let streamProvider='WASM SIMD';
+const engineName=b=>({stream:'MeanVC2 · '+streamProvider,webgpu:'RVC · WebGPU requested',wasm:'RVC · hybrid requested',cpu:'RVC · WASM CPU'}[b]);
 function engineControls(backend){
  const fast=backend==='stream';
- $('speedLabel').hidden=$('bufferLabel').hidden=!fast;
+ $('accelerationLabel').hidden=$('speedLabel').hidden=$('bufferLabel').hidden=!fast;
  document.querySelectorAll('.rvcOnly').forEach(x=>x.hidden=fast);
  $('fileShift').closest('label').hidden=fast;
- $('engineNote').textContent=fast?'160 ms blocks · 74 MB shared by both voices · runs locally without a GPU.':'RVC uses about 300 MB of model downloads. Choose Fast live if audio breaks up or WebGPU is unavailable.';
+ $('engineNote').textContent=fast?'160 ms blocks · 74 MB shared by all voices. Auto compares WebGPU and CPU during setup.':'RVC uses about 300 MB of model downloads. Choose Fast live if audio breaks up or WebGPU is unavailable.';
 }
 function changePicker(){
  pickerChanged=true;
@@ -61,10 +194,18 @@ function changePicker(){
  engineControls(val('starterBackend'));
  starterStatus('Start live or load the selected voice to apply these settings.');
 }
-$('starterBackend').onchange=$('starterVoice').onchange=changePicker;
+$('starterBackend').onchange=()=>{
+ if(val('starterBackend')!=='stream'&&profiles.has(val('starterVoice')))$('starterVoice').value='en_m';
+ changePicker();
+};
+$('starterVoice').onchange=()=>{
+ if(profiles.has(val('starterVoice')))$('starterBackend').value='stream';
+ changePicker();
+};
+$('acceleration').onchange=changePicker;
 engineControls(val('starterBackend'));
 function lockPicker(value){
- for(const id of ['starterBackend','starterVoice','downloadStarter','prepareStarter'])$(id).disabled=value;
+ for(const id of ['starterBackend','starterVoice','downloadStarter','prepareStarter','acceleration','createProfile','addProfile'])$(id).disabled=value;
 }
 async function initModel(m,checkpoint=null){
  idle();auth();
@@ -74,7 +215,7 @@ async function initModel(m,checkpoint=null){
  initializing=true;loaded=null;setQuick(false);
  $('activeVoice').textContent='Loading voice…';
  $('modelStatus').textContent='Initializing local inference sessions…';
- const opts=fast?{backend:m.backend,graphs:m.graphs,embedding:presets[m.selection].embedding}:
+ const opts=fast?{backend:m.backend,graphs:m.graphs,embedding:m.embedding,acceleration:m.acceleration}:
   {encoder:m.encoder,model:m.generator,rmvpe:m.pitch,tail:m.tail,config:m.config,checkpoint,backend:m.backend};
  try{
   // Keep the serial graphs available for preview, file conversion and devices
@@ -93,10 +234,12 @@ async function initModel(m,checkpoint=null){
   loaded=m;trained=checkpoint;index=null;pickerChanged=false;
   $('modelStatus').textContent=pretty({...status,bodySHA256:m.generatorHash,encoderSHA256:m.encoderHash,splitTail:!!m.tail});
   $('activeVoice').textContent=(checkpoint?'Adapted RVC · ':'')+(m.source||m.config.version)+' · '+m.config.sampleRate+' Hz';
+  if(fast)streamProvider=status.provider;
   $('gpu').textContent=engineName(m.backend);
-  if(presets[m.selection])$('starterVoice').value=m.selection;
+  if(presets[m.selection]||profiles.has(m.selection))$('starterVoice').value=m.selection;
   $('starterBackend').value=m.backend;
   engineControls(m.backend);setQuick(true);
+  if(fast&&status.acceleration)$('engineNote').textContent='160 ms blocks · '+status.acceleration;
   $('latency').textContent='—';$('inputLevel').textContent=$('outputLevel').textContent='';
   $('liveMetrics').textContent='Start to measure processing time, playback buffer and dropped blocks.';
   canvasDraw('inputWave',[]);canvasDraw('outputWave',[]);
@@ -132,8 +275,11 @@ function selectModel(m){$('version').value=m.config.version;$('rate').value=m.co
 async function loadStarter(split=false){
  auth();await beforeModelChange();if(downloadController)throw Error('Download active');
  const selection=val('starterVoice'),backend=split?'webgpu':val('starterBackend');
+ const voice=profiles.get(selection)??presets[selection];
+ if(!voice)throw Error('Select an available voice first.');
+ if(backend!=='stream'&&!presets[selection])throw Error('Custom voices use Fast live. Choose an English preset for RVC training.');
+ const {name:source,embedding}=voice;
  const {signal}=downloadController=new AbortController();
- const {name:source}=presets[selection];
  lockPicker(true);setQuick(false);$('cancelDownload').disabled=false;converting=true;
  let memoryOnly=false;
  const load=async(label,asset)=>{
@@ -154,9 +300,9 @@ async function loadStarter(split=false){
  try{
   let m;
   if(backend==='stream'){
-   starterStatus('Opening the shared English voice models…');
+   starterStatus('Opening the shared live voice models…');
    const graphs=loaded?.backend==='stream'?loaded.graphs:await loadStreamPack(load);
-   m={backend,graphs,selection,source,config:{sampleRate:16000}};
+   m={backend,graphs,selection,source,embedding,acceleration:val('acceleration'),config:{sampleRate:16000}};
   }else{
    if(backend!=='cpu'&&!(await navigator.gpu?.requestAdapter()))throw Error('No WebGPU adapter. Choose Fast live for local conversion.');
    starterStatus('Checking verified English RVC model…');
@@ -191,7 +337,7 @@ async function loadStarter(split=false){
    selectModel(m);
   }
   signal.throwIfAborted();
-  starterStatus('Warming up '+source+'…');
+  starterStatus('Warming up '+source+(backend==='stream'&&m.acceleration!=='cpu'?' and checking acceleration…':'…'));
   $('cancelDownload').disabled=true;
   converting=false;
   await initModel(m);
@@ -273,11 +419,11 @@ on('onnxLoad',async()=>{const f=$('singleOnnx').files[0];if(!f)throw Error('Choo
 on('onnxTrain',async()=>{const f=$('singleOnnx').files[0];const v=convertedPth??await get('settings','lastConvertedPth');if(!f&&!v)throw Error('Choose an ONNX or convert a PTH first');await loadSingleGenerator(f??v.generator,f?num('rate'):v.sampleRate,f?.name??v.name??'Local PTH conversion',true);});
 on('activeTrain',async()=>{auth();await beforeModelChange();const active=loaded??await get('models','active');if(active?.backend==='stream'){await loadStarter(true);document.querySelector('nav button[data-page=training]').click();return;}if(!active)throw Error('Load a voice first');if(active.tail){await initModel({...active,backend:'webgpu'});document.querySelector('nav button[data-page="training"]').click();return;}converting=true;try{$('trainModelStatus').textContent='Splitting active model…';const {body,tail}=await splitOnnx(active.generator,active.config);const m={...active,id:'active',generator:body,tail,generatorHash:tail.bodySHA256,backend:'webgpu'};converting=false;await initModel(m);await put('models',m);$('trainModelStatus').textContent='Training model loaded';document.querySelector('nav button[data-page="training"]').click();}catch(e){$('trainModelStatus').textContent=e.message;throw e;}finally{converting=false;}});
 get('settings','lastConvertedPth').then(v=>{if(v&&!convertedPth){convertedPth=v;$('pthSave').disabled=$('pthLoad').disabled=false;$('pthStatus').textContent='Previously converted ONNX restored from local storage.';}}).catch(e=>log(e.message));
-on('resetProcessing',async()=>{downloadController?.abort();cancelQuick();stopConvert=true;if(worker)endWorker('Stopped by user');if(live||opening)await stopLive();$('quickStatus').textContent='Processing stopped. Reload your cached model to retry.';msg('Stopped inference and released the model session. Saved files and checkpoints are unchanged.');});
+on('resetProcessing',async()=>{downloadController?.abort();profileJob?.abort();cancelQuick();stopConvert=true;if(worker)endWorker('Stopped by user');if(live||opening)await stopLive();$('quickStatus').textContent='Processing stopped. Reload your cached model to retry.';msg('Stopped inference and released the model session. Saved files and checkpoints are unchanged.');});
 on('quickSave',()=>{if(quickBlob)download(quickBlob,'resonance-pretrained-preview.wav');});
 $('consent').addEventListener('change',async()=>{
  if(!$('consent').checked){
-  downloadController?.abort();
+  downloadController?.abort();profileJob?.abort();
   if(live||opening)await stopLive();
   cancelQuick();
  }
@@ -490,8 +636,8 @@ on('liveRec',()=>{
 on('liveRecStop',()=>{if(live?.record?.state==='recording')live.record.stop();});
 on('checkGpu',async()=>{if(!navigator.gpu)throw Error('WebGPU unavailable');const adapter=await navigator.gpu.requestAdapter();if(!adapter)throw Error('No WebGPU adapter');const t={format:'resonance-rvc-tail-v1',rvcVersion:'v2',sampleRate:40000,channels:1,kernel:1,weights:[.2,0]};const tail=await createTail(t);try{const a=new Float32Array(400).fill(.5),y=new Float32Array(400).fill(.3),before=await tail.run(a,400,y,0,true);await tail.run(a,400,y,.001);const after=await tail.run(a,400,y,0,true),s=await tail.checkpoint();const passed=Math.abs(before.audio[0]-Math.tanh(.1))<1e-5&&after.loss<before.loss&&s.step===1&&s.weights[0]!==.2;$('gpu').textContent=passed?'GPU kernel test passed':'GPU kernel test failed';$('deviceStats').textContent=pretty({gpuKernelTest:passed,adapter:adapter.info?.description||adapter.info?.architecture||'Not disclosed',fp16:adapter.features.has('shader-f16'),maxBufferSize:adapter.limits.maxBufferSize,maxStorageBufferBindingSize:adapter.limits.maxStorageBufferBindingSize,threads:navigator.hardwareConcurrency,storage:await navigator.storage.estimate(),opfs:!!navigator.storage.getDirectory,lossBefore:before.loss,lossAfter:after.loss,steps:s.step,note:'Synthetic numerical kernel test only, not pretrained RVC voice validation'});}finally{tail.dispose();}});
 on('persist',async()=>msg(await navigator.storage.persist()?'Persistent storage granted':'Persistence not granted by browser'));
-async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v8'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
+async function checkOffline(){try{if(!('serviceWorker'in navigator))return;await navigator.serviceWorker.register('./sw.js');const r=await navigator.serviceWorker.ready;const c=await caches.open('resonance-live-2026-12-v9'),res=await c.match(new URL('assets.json',r.scope));if(!res)return;const items=await res.json();let n=0;for(const i of items)if(await c.match(new URL(i,r.scope)))n++;const saved=new Set(await keys('settings'));
  const fast=Object.values(graphs).every(([, ,digest])=>saved.has('asset:'+digest));
  const rvc=!!(await get('models','active'));
- $('offline').textContent=`Cached application assets ${n}/${items.length}. Fast live ${fast?'cached':'not yet cached'}. RVC ${rvc?'cached':'not yet cached'}.`;}catch(e){$('offline').textContent='Offline cache unavailable: '+e.message;}}
-refreshDataset().catch(e=>log(e.message));refreshVoices().catch(e=>log(e.message));refreshOutputs().catch(e=>log(e.message));listMics();checkOffline();
+ $('offline').textContent=`Cached application assets ${n}/${items.length}. Fast live ${fast?'cached':'not yet cached'}. Speaker encoder ${saved.has('asset:'+speakerAsset.sha256)?'cached':'optional'}. RVC ${rvc?'cached':'not yet cached'}.`;}catch(e){$('offline').textContent='Offline cache unavailable: '+e.message;}}
+refreshProfiles().catch(e=>log(e.message));refreshDataset().catch(e=>log(e.message));refreshVoices().catch(e=>log(e.message));refreshOutputs().catch(e=>log(e.message));listMics();checkOffline();
